@@ -1,0 +1,82 @@
+[
+  {
+    "id": "eval-01",
+    "role": "Senior Backend Engineer (Python/FastAPI)",
+    "resume_text": "6 years Python backend engineer. Built FastAPI microservices, PostgreSQL with pgvector, Redis, Celery async workers, Docker, AWS ECS.",
+    "jd_text": "Looking for a Senior Backend Engineer with 5+ years Python, FastAPI, PostgreSQL, Redis, Celery, and AWS ECS.",
+    "expected_match": true,
+    "required_skills": ["python", "fastapi", "postgresql", "redis", "celery", "aws"]
+  },
+  {
+    "id": "eval-02",
+    "role": "Frontend React Developer",
+    "resume_text": "4 years React, TypeScript, Tailwind CSS, Vite, Next.js, GraphQL, Jest testing.",
+    "jd_text": "Seeking Frontend Engineer skilled in React, TypeScript, Tailwind CSS, and modern build tools like Vite.",
+    "expected_match": true,
+    "required_skills": ["react", "typescript", "tailwind", "vite"]
+  },
+  {
+    "id": "eval-03",
+    "role": "Data Engineer (Spark/Airflow)",
+    "resume_text": "3 years Data Engineer using Apache Spark, Airflow, Snowflake, dbt, Python, SQL on AWS.",
+    "jd_text": "Data Engineer needed with Spark, Airflow, SQL, Python, and cloud data warehouse experience.",
+    "expected_match": true,
+    "required_skills": ["spark", "airflow", "sql", "python"]
+  },
+  {
+    "id": "eval-04",
+    "role": "MLOps / AI Platform Engineer",
+    "resume_text": "Built RAG pipelines with pgvector, LangChain, Gemini API, Docker, Kubernetes, Prometheus monitoring.",
+    "jd_text": "AI Platform Engineer to build production RAG systems with vector databases, LLM evaluation, and Kubernetes.",
+    "expected_match": true,
+    "required_skills": ["rag", "vector", "kubernetes", "docker"]
+  },
+  {
+    "id": "eval-05",
+    "role": "DevOps / Cloud Infrastructure Engineer",
+    "resume_text": "5 years Terraform, AWS CloudFormation, ECS Fargate, GitHub Actions CI/CD, Linux, Docker.",
+    "jd_text": "Cloud DevOps Engineer with AWS CloudFormation, ECS, Docker, and CI/CD pipeline automation.",
+    "expected_match": true,
+    "required_skills": ["aws", "cloudformation", "ecs", "docker"]
+  },
+  {
+    "id": "eval-06",
+    "role": "Senior Backend Engineer (Python/FastAPI)",
+    "resume_text": "Graphic designer with 5 years Adobe Photoshop, Illustrator, Figma, brand identity, print layout.",
+    "jd_text": "Looking for a Senior Backend Engineer with 5+ years Python, FastAPI, PostgreSQL, Redis, Celery, and AWS ECS.",
+    "expected_match": false,
+    "required_skills": ["python", "fastapi", "postgresql", "redis", "celery", "aws"]
+  },
+  {
+    "id": "eval-07",
+    "role": "iOS Swift Developer",
+    "resume_text": "Java Spring Boot backend developer, Oracle DB, SOAP APIs, Maven, 4 years enterprise banking.",
+    "jd_text": "iOS Engineer with Swift, SwiftUI, Xcode, CoreData, and App Store release experience.",
+    "expected_match": false,
+    "required_skills": ["swift", "swiftui", "xcode", "ios"]
+  },
+  {
+    "id": "eval-08",
+    "role": "Data Engineer (Spark/Airflow)",
+    "resume_text": "HR recruiter specializing in technical sourcing, LinkedIn Recruiter, ATS management, onboarding.",
+    "jd_text": "Data Engineer needed with Spark, Airflow, SQL, Python, and cloud data warehouse experience.",
+    "expected_match": false,
+    "required_skills": ["spark", "airflow", "sql", "python"]
+  },
+  {
+    "id": "eval-09",
+    "role": "Frontend React Developer",
+    "resume_text": "Embedded C firmware engineer, RTOS, STM32 microcontrollers, SPI, I2C, CAN bus.",
+    "jd_text": "Seeking Frontend Engineer skilled in React, TypeScript, Tailwind CSS, and modern build tools like Vite.",
+    "expected_match": false,
+    "required_skills": ["react", "typescript", "tailwind", "vite"]
+  },
+  {
+    "id": "eval-10",
+    "role": "Full Stack Engineer (Node/React)",
+    "resume_text": "Full stack developer with Node.js, Express, React, PostgreSQL, Docker, 3 years SaaS experience.",
+    "jd_text": "Full Stack Engineer with React, Node.js, PostgreSQL, and Docker.",
+    "expected_match": true,
+    "required_skills": ["react", "node", "postgresql", "docker"]
+  }
+]
