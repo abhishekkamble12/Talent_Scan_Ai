@@ -1,25 +1,23 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect } from "react";
 import axios from "axios";
 import {
   Sparkles,
   Upload,
-  FileText,
   CheckCircle2,
   AlertCircle,
-  HelpCircle,
   BookOpen,
   Code2,
   Clock,
-  ArrowRight,
-  Briefcase,
   Layers,
   ArrowLeft,
-  ChevronDown,
-  ChevronUp,
+  Send,
+  Copy,
+  Check,
+  PenLine,
 } from "lucide-react";
 import { ScoreRing } from "../components/ScoreRing";
-import { Badge } from "../components/ui";
-import { BACKEND_URL } from "../api/client";
+import { BulletRewritePanel } from "../components/BulletRewritePanel";
+import apiClient, { BACKEND_URL } from "../api/client";
 
 export const CandidateSelfCheckView = ({ onBackToHome, initialJobId = null }) => {
   const [jobs, setJobs] = useState([]);
@@ -30,6 +28,59 @@ export const CandidateSelfCheckView = ({ onBackToHome, initialJobId = null }) =>
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
+  const [rewriteOpen, setRewriteOpen] = useState(false);
+  const [rewriteCriterion, setRewriteCriterion] = useState("");
+  const [rewrites, setRewrites] = useState([]);
+  const [rewriteLoading, setRewriteLoading] = useState(false);
+  const [rewriteError, setRewriteError] = useState("");
+  const [outreachDraft, setOutreachDraft] = useState("");
+  const [outreachLoading, setOutreachLoading] = useState(false);
+  const [outreachCopied, setOutreachCopied] = useState(false);
+
+  const handleRewriteBullet = async (criterionText) => {
+    const evalId = result?.candidate?.id;
+    if (!evalId || !criterionText) return;
+    setRewriteCriterion(criterionText);
+    setRewriteOpen(true);
+    setRewriteLoading(true);
+    setRewriteError("");
+    setRewrites([]);
+    try {
+      const res = await apiClient.post(`/api/evaluations/${evalId}/rewrite-bullets`, {
+        criterion_text: criterionText,
+      });
+      setRewrites(res.data?.rewrites || []);
+    } catch (err) {
+      setRewriteError(err.response?.data?.error || "Failed to generate bullet rewrites.");
+    } finally {
+      setRewriteLoading(false);
+    }
+  };
+
+  const handleGenerateOutreach = async () => {
+    const evalId = result?.candidate?.id;
+    if (!evalId) return;
+    setOutreachLoading(true);
+    try {
+      const res = await apiClient.post(`/api/evaluations/${evalId}/outreach-draft`);
+      setOutreachDraft(res.data?.draft || "");
+    } catch (err) {
+      setError(err.response?.data?.error || "Failed to generate outreach draft.");
+    } finally {
+      setOutreachLoading(false);
+    }
+  };
+
+  const handleCopyOutreach = async () => {
+    if (!outreachDraft) return;
+    try {
+      await navigator.clipboard.writeText(outreachDraft);
+      setOutreachCopied(true);
+      setTimeout(() => setOutreachCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
 
   useEffect(() => {
     const fetchJobs = async () => {
@@ -89,8 +140,6 @@ export const CandidateSelfCheckView = ({ onBackToHome, initialJobId = null }) =>
       setLoading(false);
     }
   };
-
-  const activeJob = jobs.find((j) => j.id === selectedJobId);
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 p-4 sm:p-6">
@@ -247,23 +296,123 @@ export const CandidateSelfCheckView = ({ onBackToHome, initialJobId = null }) =>
               </div>
             </div>
 
-            <div className="mt-4 pt-4 border-t border-subtle flex items-center justify-between">
+            <div className="mt-4 pt-4 border-t border-subtle flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => {
                   setResult(null);
                   setFile(null);
+                  setOutreachDraft("");
                 }}
                 className="text-xs text-secondary hover:text-primary transition inline-flex items-center gap-1.5"
               >
                 ← Test Another Resume
               </button>
 
-              <span className="text-micro text-tertiary">
-                {result.upskilling_plan?.total_gaps_identified || 0} skill growth opportunities identified
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-micro text-tertiary">
+                  {result.upskilling_plan?.total_gaps_identified || 0} skill growth opportunities identified
+                </span>
+                {result.candidate?.id && (
+                  <button
+                    type="button"
+                    onClick={handleGenerateOutreach}
+                    disabled={outreachLoading}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {outreachLoading ? "Drafting…" : "Generate Outreach"}
+                  </button>
+                )}
+              </div>
             </div>
+
+            {outreachDraft && (
+              <div className="mt-4 p-4 rounded-xl bg-root border border-subtle space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-micro font-semibold uppercase text-accent">
+                    Grounded Outreach Draft
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyOutreach}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-surface hover:bg-surface-hover border border-subtle text-[11px] text-primary transition"
+                  >
+                    {outreachCopied ? (
+                      <>
+                        <Check className="w-3 h-3 text-success" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3 text-accent" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
+                <p className="text-xs text-primary leading-relaxed whitespace-pre-wrap">
+                  {outreachDraft}
+                </p>
+              </div>
+            )}
           </div>
+
+          {/* Resume X-Ray: Requirements Breakdown (Missing / Partial first) */}
+          {result.candidate?.requirements?.length > 0 && (
+            <div className="space-y-3">
+              <h3 className="text-sm font-semibold text-primary flex items-center gap-2">
+                <Layers className="w-4 h-4 text-accent" /> Resume X-Ray Breakdown (Gaps First)
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {[...result.candidate.requirements]
+                  .sort((a, b) => {
+                    const order = { missing: 0, partial: 1, met: 2 };
+                    return (order[a.verdict] ?? 3) - (order[b.verdict] ?? 3);
+                  })
+                  .map((req, rIdx) => {
+                    const isGap = req.verdict === "missing" || req.verdict === "partial";
+                    const label = req.criterion || req.text || "Requirement";
+                    return (
+                      <div
+                        key={rIdx}
+                        className="p-4 rounded-xl bg-surface border border-subtle space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-xs font-semibold text-primary">{label}</span>
+                          <span
+                            className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded shrink-0 ${
+                              req.verdict === "met"
+                                ? "bg-success-tint text-success border border-success-border"
+                                : req.verdict === "partial"
+                                ? "bg-warning-tint text-warning border border-warning-border"
+                                : "bg-danger-tint text-danger border border-danger-border"
+                            }`}
+                          >
+                            {req.verdict || "missing"}
+                          </span>
+                        </div>
+                        {req.evidence_quote && (
+                          <p className="text-[11px] text-secondary italic">
+                            &ldquo;{req.evidence_quote}&rdquo;
+                          </p>
+                        )}
+                        {isGap && result.candidate?.id && (
+                          <button
+                            type="button"
+                            onClick={() => handleRewriteBullet(label)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-root hover:bg-surface-hover border border-subtle text-[11px] font-medium text-accent transition"
+                          >
+                            <PenLine className="w-3 h-3" />
+                            Rewrite Bullet
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
 
           {/* Upskilling Roadmap Section */}
           <div className="space-y-4">
@@ -334,6 +483,15 @@ export const CandidateSelfCheckView = ({ onBackToHome, initialJobId = null }) =>
           </div>
         </div>
       )}
+
+      <BulletRewritePanel
+        isOpen={rewriteOpen}
+        onClose={() => setRewriteOpen(false)}
+        criterion={rewriteCriterion}
+        rewrites={rewrites}
+        loading={rewriteLoading}
+        error={rewriteError}
+      />
     </div>
   );
 };

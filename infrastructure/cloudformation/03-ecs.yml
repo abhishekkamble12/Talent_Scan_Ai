@@ -1,0 +1,617 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  TalentScan AI — ECS Cluster & Services
+  ECS Fargate cluster, task definitions for all 5 services
+  (backend, worker-screening, worker-ingestor, beat, worker-livekit-agent),
+  and ECS services wired to the ALB.
+  Deploy this stack THIRD (after 02-storage).
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: talentscan
+
+  Environment:
+    Type: String
+    Default: production
+    AllowedValues: [production, staging]
+
+  BackendImageUri:
+    Type: String
+    Description: >
+      Full ECR image URI including tag, e.g.
+      123456789012.dkr.ecr.ap-south-1.amazonaws.com/talentscan/backend:latest
+      After first deploy, CI updates this automatically.
+
+  # ── Service scaling ────────────────────────────────────────
+  BackendDesiredCount:
+    Type: Number
+    Default: 2
+    Description: Number of backend API tasks (2 for HA, 1 for cost saving).
+
+  WorkerDesiredCount:
+    Type: Number
+    Default: 1
+    Description: Celery worker tasks per worker service.
+
+Resources:
+
+  # ── ECS Cluster ────────────────────────────────────────────
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub ${ProjectName}-${Environment}
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── Shared secret reference helper ─────────────────────────
+  # Every task definition pulls the same 19 keys from the same secret.
+  # CloudFormation does not support YAML anchors, so the secrets block
+  # is repeated per task definition below — each with the same ARN pattern.
+
+  # ── Task Definition: backend ───────────────────────────────
+  BackendTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-backend
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu: "512"
+      Memory: "1024"
+      ExecutionRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskExecutionRoleArn
+      TaskRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskRoleArn
+      ContainerDefinitions:
+        - Name: backend
+          Image: !Ref BackendImageUri
+          Essential: true
+          PortMappings:
+            - ContainerPort: 5000
+              Protocol: tcp
+          Command:
+            - uvicorn
+            - backend.app:app
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "5000"
+            - --workers
+            - "2"
+          Secrets:
+            - Name: GOOGLE_API_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:GOOGLE_API_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: GEMINI_CHAT_MODEL
+              ValueFrom: !Sub
+                - "${SecretArn}:GEMINI_CHAT_MODEL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: GEMINI_EVAL_MODEL
+              ValueFrom: !Sub
+                - "${SecretArn}:GEMINI_EVAL_MODEL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: GEMINI_EMBEDDING_MODEL
+              ValueFrom: !Sub
+                - "${SecretArn}:GEMINI_EMBEDDING_MODEL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_ANON_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_ANON_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_SERVICE_ROLE_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_SERVICE_ROLE_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_JWT_SECRET
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_JWT_SECRET::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_STORAGE_BUCKET
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_STORAGE_BUCKET::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: DATABASE_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:DATABASE_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: REDIS_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:REDIS_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: ALLOWED_ORIGINS
+              ValueFrom: !Sub
+                - "${SecretArn}:ALLOWED_ORIGINS::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: APP_ENV
+              ValueFrom: !Sub
+                - "${SecretArn}:APP_ENV::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: USE_LOCAL_DOUBLES
+              ValueFrom: !Sub
+                - "${SecretArn}:USE_LOCAL_DOUBLES::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: LIVEKIT_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:LIVEKIT_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: LIVEKIT_API_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:LIVEKIT_API_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: LIVEKIT_API_SECRET
+              ValueFrom: !Sub
+                - "${SecretArn}:LIVEKIT_API_SECRET::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: PISTON_API_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:PISTON_API_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+          HealthCheck:
+            Command:
+              - CMD-SHELL
+              - >
+                python -c "import urllib.request;
+                urllib.request.urlopen('http://localhost:5000/api/health')" || exit 1
+            Interval: 15
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 20
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !ImportValue
+                Fn::Sub: ${ProjectName}-ECSLogGroupName
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: backend
+
+  # ── Task Definition: worker-screening ──────────────────────
+  WorkerScreeningTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-worker-screening
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu: "1024"
+      Memory: "2048"
+      ExecutionRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskExecutionRoleArn
+      TaskRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskRoleArn
+      ContainerDefinitions:
+        - Name: worker-screening
+          Image: !Ref BackendImageUri
+          Essential: true
+          Command:
+            - celery
+            - -A
+            - backend.workers.celery_app
+            - worker
+            - --queues=celery
+            - --loglevel=info
+            - --concurrency=4
+          Secrets:
+            - Name: GOOGLE_API_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:GOOGLE_API_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: GEMINI_CHAT_MODEL
+              ValueFrom: !Sub
+                - "${SecretArn}:GEMINI_CHAT_MODEL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: GEMINI_EMBEDDING_MODEL
+              ValueFrom: !Sub
+                - "${SecretArn}:GEMINI_EMBEDDING_MODEL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_SERVICE_ROLE_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_SERVICE_ROLE_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_JWT_SECRET
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_JWT_SECRET::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: SUPABASE_STORAGE_BUCKET
+              ValueFrom: !Sub
+                - "${SecretArn}:SUPABASE_STORAGE_BUCKET::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: DATABASE_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:DATABASE_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: REDIS_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:REDIS_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: APP_ENV
+              ValueFrom: !Sub
+                - "${SecretArn}:APP_ENV::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: USE_LOCAL_DOUBLES
+              ValueFrom: !Sub
+                - "${SecretArn}:USE_LOCAL_DOUBLES::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !ImportValue
+                Fn::Sub: ${ProjectName}-ECSLogGroupName
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker-screening
+
+  # ── Task Definition: worker-ingestor ───────────────────────
+  WorkerIngestorTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-worker-ingestor
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu: "512"
+      Memory: "1024"
+      ExecutionRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskExecutionRoleArn
+      TaskRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskRoleArn
+      ContainerDefinitions:
+        - Name: worker-ingestor
+          Image: !Ref BackendImageUri
+          Essential: true
+          Command:
+            - celery
+            - -A
+            - backend.workers.celery_app
+            - worker
+            - --queues=celery
+            - --loglevel=info
+            - --concurrency=2
+          Secrets:
+            - Name: GOOGLE_API_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:GOOGLE_API_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: GEMINI_EMBEDDING_MODEL
+              ValueFrom: !Sub
+                - "${SecretArn}:GEMINI_EMBEDDING_MODEL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: DATABASE_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:DATABASE_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: REDIS_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:REDIS_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: JSEARCH_API_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:JSEARCH_API_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: APP_ENV
+              ValueFrom: !Sub
+                - "${SecretArn}:APP_ENV::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: USE_LOCAL_DOUBLES
+              ValueFrom: !Sub
+                - "${SecretArn}:USE_LOCAL_DOUBLES::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !ImportValue
+                Fn::Sub: ${ProjectName}-ECSLogGroupName
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker-ingestor
+
+  # ── Task Definition: beat ───────────────────────────────────
+  BeatTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-beat
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu: "256"
+      Memory: "512"
+      ExecutionRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskExecutionRoleArn
+      TaskRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskRoleArn
+      ContainerDefinitions:
+        - Name: beat
+          Image: !Ref BackendImageUri
+          Essential: true
+          Command:
+            - celery
+            - -A
+            - backend.workers.celery_app
+            - beat
+            - --loglevel=info
+          Secrets:
+            - Name: REDIS_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:REDIS_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: DATABASE_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:DATABASE_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: APP_ENV
+              ValueFrom: !Sub
+                - "${SecretArn}:APP_ENV::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: USE_LOCAL_DOUBLES
+              ValueFrom: !Sub
+                - "${SecretArn}:USE_LOCAL_DOUBLES::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !ImportValue
+                Fn::Sub: ${ProjectName}-ECSLogGroupName
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: beat
+
+  # ── Task Definition: worker-livekit-agent ──────────────────
+  LiveKitAgentTaskDef:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub ${ProjectName}-worker-livekit-agent
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu: "512"
+      Memory: "1024"
+      ExecutionRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskExecutionRoleArn
+      TaskRoleArn: !ImportValue
+        Fn::Sub: ${ProjectName}-ECSTaskRoleArn
+      ContainerDefinitions:
+        - Name: worker-livekit-agent
+          Image: !Ref BackendImageUri
+          Essential: true
+          Command:
+            - python
+            - -m
+            - backend.workers.livekit_agent
+          Secrets:
+            - Name: GOOGLE_API_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:GOOGLE_API_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: GEMINI_CHAT_MODEL
+              ValueFrom: !Sub
+                - "${SecretArn}:GEMINI_CHAT_MODEL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: LIVEKIT_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:LIVEKIT_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: LIVEKIT_API_KEY
+              ValueFrom: !Sub
+                - "${SecretArn}:LIVEKIT_API_KEY::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: LIVEKIT_API_SECRET
+              ValueFrom: !Sub
+                - "${SecretArn}:LIVEKIT_API_SECRET::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: DATABASE_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:DATABASE_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: REDIS_URL
+              ValueFrom: !Sub
+                - "${SecretArn}:REDIS_URL::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: APP_ENV
+              ValueFrom: !Sub
+                - "${SecretArn}:APP_ENV::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+            - Name: USE_LOCAL_DOUBLES
+              ValueFrom: !Sub
+                - "${SecretArn}:USE_LOCAL_DOUBLES::"
+                - SecretArn: !ImportValue
+                    Fn::Sub: ${ProjectName}-AppSecretArn
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !ImportValue
+                Fn::Sub: ${ProjectName}-ECSLogGroupName
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker-livekit-agent
+
+  # ── ECS Service: backend ───────────────────────────────────
+  BackendService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: backend
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref BackendTaskDef
+      DesiredCount: !Ref BackendDesiredCount
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet1Id
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet2Id
+          SecurityGroups:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-ECSSecurityGroupId
+          AssignPublicIp: ENABLED
+      LoadBalancers:
+        - ContainerName: backend
+          ContainerPort: 5000
+          TargetGroupArn: !ImportValue
+            Fn::Sub: ${ProjectName}-BackendTargetGroupArn
+      DeploymentConfiguration:
+        # Zero-downtime rolling deploy: always keep at least 1 task running
+        MinimumHealthyPercent: 50
+        MaximumPercent: 200
+      HealthCheckGracePeriodSeconds: 30
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── ECS Service: worker-screening ─────────────────────────
+  WorkerScreeningService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: worker-screening
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref WorkerScreeningTaskDef
+      DesiredCount: !Ref WorkerDesiredCount
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet1Id
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet2Id
+          SecurityGroups:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-ECSSecurityGroupId
+          AssignPublicIp: ENABLED
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── ECS Service: worker-ingestor ───────────────────────────
+  WorkerIngestorService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: worker-ingestor
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref WorkerIngestorTaskDef
+      DesiredCount: !Ref WorkerDesiredCount
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet1Id
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet2Id
+          SecurityGroups:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-ECSSecurityGroupId
+          AssignPublicIp: ENABLED
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── ECS Service: beat ──────────────────────────────────────
+  BeatService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: beat
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref BeatTaskDef
+      # Beat MUST run as exactly 1 task — running 2 would double-schedule every job
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet1Id
+          SecurityGroups:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-ECSSecurityGroupId
+          AssignPublicIp: ENABLED
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── ECS Service: worker-livekit-agent ─────────────────────
+  LiveKitAgentService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: worker-livekit-agent
+      Cluster: !Ref ECSCluster
+      TaskDefinition: !Ref LiveKitAgentTaskDef
+      DesiredCount: !Ref WorkerDesiredCount
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet1Id
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-PublicSubnet2Id
+          SecurityGroups:
+            - !ImportValue
+                Fn::Sub: ${ProjectName}-ECSSecurityGroupId
+          AssignPublicIp: ENABLED
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+Outputs:
+  ECSClusterName:
+    Value: !Ref ECSCluster
+    Export:
+      Name: !Sub ${ProjectName}-ECSClusterName
+
+  BackendServiceName:
+    Value: !GetAtt BackendService.Name
+    Export:
+      Name: !Sub ${ProjectName}-BackendServiceName

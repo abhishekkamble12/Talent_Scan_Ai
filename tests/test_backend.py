@@ -4,18 +4,9 @@ Test suite for TalentScan AI Backend API and Utilities
 Uses FastAPI TestClient to verify routing, validation, security, and metrics.
 """
 
-import os
 import sys
-import pytest
 from pathlib import Path
-from fastapi.testclient import TestClient
 
-# Add project root and backend to sys.path
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT / "backend"))
-sys.path.insert(0, str(PROJECT_ROOT))
-
-from backend.app import app
 from backend.candidate_extractor import (
     extract_skills_from_text,
     extract_candidate_name_from_text,
@@ -26,23 +17,17 @@ from backend.candidate_extractor import (
 from backend.aiops_metrics import MetricsStore, QueryMetrics
 
 
-@pytest.fixture
-def client():
-    """FastAPI TestClient fixture."""
-    return TestClient(app)
-
-
 def test_health_endpoint(client):
     """Verify /api/health returns 200 OK and expected payload."""
     res = client.get("/api/health")
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "healthy"
-    assert data["service"] == "resume-screener-api"
+    assert data["service"] == "talentscan-ai-api"
 
 
-def test_status_endpoint(client):
-    """Verify /api/status returns operational status schema."""
+def test_status_endpoint(client, auth_headers_org_a):
+    """Verify /api/status returns operational status schema (unauthenticated and authenticated)."""
     res = client.get("/api/status")
     assert res.status_code == 200
     data = res.json()
@@ -50,20 +35,26 @@ def test_status_endpoint(client):
     assert "resumes" in data
     assert "has_job_description" in data
     assert "api_key_configured" in data
+    assert data["authenticated"] is False
+
+    auth_res = client.get("/api/status", headers=auth_headers_org_a)
+    assert auth_res.status_code == 200
+    assert auth_res.json()["authenticated"] is True
 
 
-def test_upload_missing_job_description(client):
+def test_upload_missing_job_description(client, auth_headers_org_a):
     """Verify upload fails with 400 if job description is empty."""
-    res = client.post("/api/upload", data={"job_description": ""})
+    res = client.post("/api/upload", headers=auth_headers_org_a, data={"job_description": ""})
     assert res.status_code == 400
     assert "job description is required" in res.json().get("error", "").lower()
 
 
-def test_upload_corrupted_magic_bytes_rejected(client):
+def test_upload_corrupted_magic_bytes_rejected(client, auth_headers_org_a):
     """Verify upload rejects files without %PDF- magic bytes with 400."""
     fake_content = b"This is a text file disguised as a PDF"
     res = client.post(
         "/api/upload",
+        headers=auth_headers_org_a,
         data={"job_description": "Valid Job Description for testing"},
         files=[("resumes", ("fake_resume.pdf", fake_content, "application/pdf"))],
     )
@@ -71,9 +62,9 @@ def test_upload_corrupted_magic_bytes_rejected(client):
     assert "not a valid pdf" in res.json().get("error", "").lower()
 
 
-def test_candidates_endpoint(client):
+def test_candidates_endpoint(client, auth_headers_org_a):
     """Verify /api/candidates returns valid list structure."""
-    res = client.get("/api/candidates")
+    res = client.get("/api/candidates", headers=auth_headers_org_a)
     assert res.status_code == 200
     data = res.json()
     assert "candidates" in data
@@ -81,16 +72,16 @@ def test_candidates_endpoint(client):
     assert isinstance(data["candidates"], list)
 
 
-def test_predict_empty_question_rejected(client):
+def test_predict_empty_question_rejected(client, auth_headers_org_a):
     """Verify predict endpoint rejects empty questions with 400."""
-    res = client.post("/api/predict", json={"question": "   "})
+    res = client.post("/api/predict", headers=auth_headers_org_a, json={"question": "   "})
     assert res.status_code == 400
     assert "question is required" in res.json().get("error", "").lower()
 
 
-def test_predict_stream_empty_question_rejected(client):
+def test_predict_stream_empty_question_rejected(client, auth_headers_org_a):
     """Verify streaming predict endpoint rejects empty questions with 400."""
-    res = client.post("/api/predict/stream", json={"question": ""})
+    res = client.post("/api/predict/stream", headers=auth_headers_org_a, json={"question": ""})
     assert res.status_code == 400
 
 
@@ -148,7 +139,7 @@ def test_metrics_store_lifecycle(tmp_path):
         timestamp="2026-11-27T12:00:00Z",
         question="What are top skills?",
         total_e2e_latency_ms=450.0,
-        model_used="gemini-3.5-flash-lite",
+        model_used="gemini-1.5-flash-8b",
         status="success",
     )
     store.log_query(qm)

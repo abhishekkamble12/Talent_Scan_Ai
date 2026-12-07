@@ -1,8 +1,7 @@
-import React, { useState, useRef, useEffect, useCallback } from "react";
-import axios from "axios";
+import { useState, useRef, useEffect, useCallback } from "react";
 import ReactMarkdown from "react-markdown";
-import { Sparkles, Send, Copy, Check, Download, AlertCircle, RefreshCw, MessageSquare } from "lucide-react";
-import { BACKEND_URL } from "../api/client";
+import { Sparkles, Send, Copy, Check, AlertCircle, MessageSquare } from "lucide-react";
+import apiClient, { authFetch } from "../api/client";
 
 const SUGGESTED_CHIPS = [
   "Identify top 3 candidates and explain why they fit this job's must-haves.",
@@ -11,7 +10,7 @@ const SUGGESTED_CHIPS = [
   "Generate 3 customized interview questions for the top candidate.",
 ];
 
-export const AskAIView = ({ job, candidates = [], onOpenCandidateDrawer }) => {
+export const AskAIView = ({ job, candidates = [] }) => {
   const [question, setQuestion] = useState("");
   const [response, setResponse] = useState("");
   const [loading, setLoading] = useState(false);
@@ -40,10 +39,8 @@ export const AskAIView = ({ job, candidates = [], onOpenCandidateDrawer }) => {
     setError("");
     setResponse("");
 
-    let accumulatedAnswer = "";
-
     try {
-      const sseRes = await fetch(`${BACKEND_URL}/api/predict/stream`, {
+      const sseRes = await authFetch("/api/predict/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -56,7 +53,7 @@ export const AskAIView = ({ job, candidates = [], onOpenCandidateDrawer }) => {
 
       if (!sseRes.ok || !sseRes.body) {
         // Fallback to synchronous endpoint
-        const syncRes = await axios.post(`${BACKEND_URL}/api/predict`, {
+        const syncRes = await apiClient.post("/api/predict", {
           question: query,
           job_id: job?.id,
           job_description: job?.description,
@@ -87,7 +84,6 @@ export const AskAIView = ({ job, candidates = [], onOpenCandidateDrawer }) => {
             try {
               const data = JSON.parse(trimmed.slice(5).trim());
               if (data.token) {
-                accumulatedAnswer += data.token;
                 setResponse((prev) => prev + data.token);
               } else if (data.done && data.answer) {
                 setResponse(data.answer);

@@ -1,5 +1,4 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import axios from "axios";
 import ReactMarkdown from "react-markdown";
 import { Panel, PanelHeader, Badge, EmptyState } from "./components/ui";
 import {
@@ -17,7 +16,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 
-import { BACKEND_URL } from "./api/client";
+import apiClient, { authFetch } from "./api/client";
 const HISTORY_STORAGE_KEY = "talentscan_query_history";
 
 const PROMPT_CATALOG = [
@@ -112,7 +111,7 @@ const LLMQueryComponent = ({
     let accumulatedAnswer = "";
 
     try {
-      const sseRes = await fetch(`${BACKEND_URL}/api/predict/stream`, {
+      const sseRes = await authFetch("/api/predict/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: query }),
@@ -121,8 +120,8 @@ const LLMQueryComponent = ({
 
       if (!sseRes.ok || !sseRes.body) {
         // Fallback to standard synchronous predict endpoint
-        const res = await axios.post(
-          `${BACKEND_URL}/api/predict`,
+        const res = await apiClient.post(
+          "/api/predict",
           { question: query },
           { signal: controller.signal }
         );

@@ -1,17 +1,18 @@
 import { useState } from "react";
-import axios from "axios";
 import { Panel, PanelHeader, Badge } from "./ui";
 import {
   Settings,
   Key,
   Database,
   Server,
+  ShieldCheck,
   Trash2,
   CheckCircle2,
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
-import { BACKEND_URL } from "../api/client";
+import apiClient, { BACKEND_URL } from "../api/client";
+import { isSupabaseConfigured } from "../lib/supabase";
 
 const WorkspaceSettings = ({ status, onRefreshStatus }) => {
   const [confirmReset, setConfirmReset] = useState(false);
@@ -22,8 +23,8 @@ const WorkspaceSettings = ({ status, onRefreshStatus }) => {
     setResetting(true);
     setFeedback(null);
     try {
-      const res = await axios.post(`${BACKEND_URL}/api/reset`);
-      setFeedback({ type: "success", message: res.data.message || "Vector store and uploads cleared." });
+      const res = await apiClient.post("/api/reset");
+      setFeedback({ type: "success", message: res.data.message || "Workspace storage and vector index cleared." });
       setConfirmReset(false);
       onRefreshStatus?.();
     } catch {
@@ -83,11 +84,28 @@ const WorkspaceSettings = ({ status, onRefreshStatus }) => {
               <Server className="w-4 h-4 text-tertiary" />
               <div>
                 <div className="font-medium text-primary">Backend REST API</div>
-                <div className="text-micro text-tertiary font-mono">http://127.0.0.1:5000</div>
+                <div className="text-micro text-tertiary font-mono">{BACKEND_URL}</div>
               </div>
             </div>
             <Badge variant={status.online ? "success" : "error"} dot>
               {status.online ? "Connected" : "Offline"}
+            </Badge>
+          </div>
+
+          <div className="px-5 py-4 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <ShieldCheck className="w-4 h-4 text-tertiary" />
+              <div>
+                <div className="font-medium text-primary">Supabase Auth &amp; Multi-Tenant JWT</div>
+                <div className="text-micro text-tertiary">
+                  {isSupabaseConfigured
+                    ? "Bearer JWT tokens attached automatically via Supabase session"
+                    : "VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY not set (local token fallback)"}
+                </div>
+              </div>
+            </div>
+            <Badge variant={isSupabaseConfigured ? "success" : "neutral"} dot>
+              {isSupabaseConfigured ? "Enabled" : "Local Mode"}
             </Badge>
           </div>
 
@@ -108,14 +126,14 @@ const WorkspaceSettings = ({ status, onRefreshStatus }) => {
             <div className="flex items-center gap-3">
               <Database className="w-4 h-4 text-tertiary" />
               <div>
-                <div className="font-medium text-primary">ChromaDB Vector Index</div>
+                <div className="font-medium text-primary">PostgreSQL + pgvector Index</div>
                 <div className="text-micro text-tertiary">
                   {status.resumes_count} candidate {status.resumes_count === 1 ? "PDF" : "PDFs"} indexed ·{" "}
                   {status.has_job_description ? "Job description active" : "No job description"}
                 </div>
               </div>
             </div>
-            <Badge variant="neutral" className="font-mono">HNSW Local</Badge>
+            <Badge variant="neutral" className="font-mono">pgvector HNSW</Badge>
           </div>
         </div>
       </Panel>
@@ -125,11 +143,11 @@ const WorkspaceSettings = ({ status, onRefreshStatus }) => {
         <PanelHeader
           icon={Trash2}
           title="Danger Zone"
-          subtitle="Permanently remove all uploaded resumes, job descriptions, and vector embeddings"
+          subtitle="Permanently remove all uploaded resumes, job openings, and vector embeddings for your organization"
         />
         <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="text-xs text-secondary max-w-lg leading-relaxed">
-            Resetting the workspace clears <code className="font-mono text-primary">uploads/</code> and deletes the local ChromaDB collection. AIOps query history in SQLite is preserved.
+            Resetting the workspace deletes stored PDFs in Supabase Storage and clears your organization&apos;s jobs, candidates, and pgvector chunks. AIOps telemetry logs are preserved.
           </div>
           {confirmReset ? (
             <div className="flex items-center gap-2 flex-shrink-0">

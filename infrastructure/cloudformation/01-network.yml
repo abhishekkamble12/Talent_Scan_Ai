@@ -112,7 +112,7 @@ Resources:
   ALBSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: TalentScan ALB — public HTTPS + HTTP redirect
+      GroupDescription: TalentScan ALB - public HTTPS + HTTP redirect
       VpcId: !Ref VPC
       SecurityGroupIngress:
         - IpProtocol: tcp

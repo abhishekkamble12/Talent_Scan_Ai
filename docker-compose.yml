@@ -1,20 +1,96 @@
+version: "3.9"
+
 services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   backend:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    container_name: talentscan-backend
     ports:
       - "5000:5000"
     env_file:
       - .env
     environment:
       - PORT=5000
-      - AIOPS_DB_PATH=/app/data/aiops_metrics.db
-    volumes:
-      - ./chroma:/app/chroma
-      - ./uploads:/app/uploads
-      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    restart: unless-stopped
+
+  worker-screening:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: >
+      celery -A backend.workers.celery_app worker
+      --queues=celery
+      --loglevel=info
+      --concurrency=4
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-ingestor:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: >
+      celery -A backend.workers.celery_app worker
+      --queues=celery
+      --loglevel=info
+      --concurrency=2
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  beat:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: celery -A backend.workers.celery_app beat --loglevel=info
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-livekit-agent:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: python -m backend.workers.livekit_agent
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
   frontend:
@@ -22,8 +98,10 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        VITE_API_URL: http://localhost:5000
-    container_name: talentscan-frontend
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:5000}
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-}
+        VITE_LIVEKIT_URL: ${VITE_LIVEKIT_URL:-}
     ports:
       - "5173:80"
     depends_on:

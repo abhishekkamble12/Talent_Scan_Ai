@@ -5,11 +5,19 @@ Runs asynchronously after each query to rate answer quality
 across 5 dimensions without blocking the user response.
 """
 
-import os
 import json
 import logging
+import sys
 import threading
+from pathlib import Path
+
 from langchain_google_genai import ChatGoogleGenerativeAI
+
+_project_root = str(Path(__file__).resolve().parent.parent)
+if _project_root not in sys.path:
+    sys.path.insert(0, _project_root)
+
+from backend.core.config import settings
 
 EVAL_PROMPT = """You are an objective AI evaluator for a talent screening RAG system. 
 Rate the following AI-generated answer on each criterion strictly from 1 (worst) to 5 (best).
@@ -45,9 +53,10 @@ def evaluate_response(question: str, context: str, answer: str, api_key: str) ->
     if not api_key:
         return {}
     candidate_models = list(dict.fromkeys([
-        os.getenv("GEMINI_EVAL_MODEL", "gemini-3.5-flash-lite"),
-        "gemini-3.8-flash",
-        "gemini-3.5-flash",
+        settings.gemini_eval_model,
+        "gemini-1.5-flash-8b",
+        "gemini-1.5-flash",
+        "gemini-2.0-flash",
         "gemini-flash-latest",
     ]))
     prompt = EVAL_PROMPT.format(

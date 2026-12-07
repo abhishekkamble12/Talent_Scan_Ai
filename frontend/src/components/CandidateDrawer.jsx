@@ -1,26 +1,24 @@
-import React, { useState, useEffect, useRef } from "react";
-import axios from "axios";
+import { useState, useEffect, useRef } from "react";
 import {
   X,
-  CheckCircle2,
   AlertTriangle,
   FileText,
   Copy,
   Check,
   Briefcase,
-  GraduationCap,
   Sparkles,
   ExternalLink,
   Share2,
   BookOpen,
-  Code2,
   Clock,
   ChevronDown,
   ChevronUp,
+  Code2,
+  Star,
 } from "lucide-react";
 import { ScoreRing } from "./ScoreRing";
 import { Badge } from "./ui";
-import { BACKEND_URL } from "../api/client";
+import apiClient from "../api/client";
 
 export const CandidateDrawer = ({
   candidateId,
@@ -40,6 +38,11 @@ export const CandidateDrawer = ({
   const [loadingUpskilling, setLoadingUpskilling] = useState(false);
   const [showUpskilling, setShowUpskilling] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
+  const [loadingPdf, setLoadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState("");
+  const [githubData, setGithubData] = useState(null);
+  const [verifyingGithub, setVerifyingGithub] = useState(false);
+  const [githubError, setGithubError] = useState("");
   const drawerRef = useRef(null);
 
   useEffect(() => {
@@ -47,13 +50,17 @@ export const CandidateDrawer = ({
       setCandidate(null);
       setUpskilling(null);
       setShowUpskilling(false);
+      setPdfError("");
+      setGithubData(null);
+      setGithubError("");
       return;
     }
 
     const fetchDetail = async () => {
       setLoading(true);
+      setPdfError("");
       try {
-        const res = await axios.get(`${BACKEND_URL}/api/candidates/${candidateId}`);
+        const res = await apiClient.get(`/api/candidates/${candidateId}`);
         setCandidate(res.data);
         setNotes(res.data.notes || "");
       } catch (err) {
@@ -72,7 +79,7 @@ export const CandidateDrawer = ({
       const fetchUpskilling = async () => {
         setLoadingUpskilling(true);
         try {
-          const res = await axios.get(`${BACKEND_URL}/api/candidates/${candidateId}/upskilling`);
+          const res = await apiClient.get(`/api/candidates/${candidateId}/upskilling`);
           setUpskilling(res.data);
         } catch (err) {
           console.warn("Failed fetching upskilling roadmap:", err);
@@ -99,7 +106,7 @@ export const CandidateDrawer = ({
     if (!candidate) return;
     setUpdatingStatus(true);
     try {
-      const res = await axios.patch(`${BACKEND_URL}/api/candidates/${candidate.id}`, {
+      const res = await apiClient.patch(`/api/candidates/${candidate.id}`, {
         status: newStatus,
         notes: notes,
       });
@@ -116,7 +123,7 @@ export const CandidateDrawer = ({
     if (!candidate || notes === (candidate.notes || "")) return;
     setSavingNotes(true);
     try {
-      const res = await axios.patch(`${BACKEND_URL}/api/candidates/${candidate.id}`, {
+      const res = await apiClient.patch(`/api/candidates/${candidate.id}`, {
         notes: notes,
       });
       setCandidate(res.data);
@@ -132,7 +139,7 @@ export const CandidateDrawer = ({
     if (!candidate) return;
     setSharing(true);
     try {
-      const res = await axios.post(`${BACKEND_URL}/api/candidates/${candidate.id}/share`);
+      const res = await apiClient.post(`/api/candidates/${candidate.id}/share`);
       const fullUrl = `${window.location.origin}${res.data.share_url}`;
       await navigator.clipboard.writeText(fullUrl);
       setShareCopied(true);
@@ -141,6 +148,33 @@ export const CandidateDrawer = ({
       console.error("Failed creating share link:", err);
     } finally {
       setSharing(false);
+    }
+  };
+
+  const handleOpenPdf = async () => {
+    if (!candidate?.id) return;
+    setLoadingPdf(true);
+    setPdfError("");
+    try {
+      const res = await apiClient.get(`/api/candidates/${candidate.id}/pdf-url`);
+      const signedUrl = res.data?.url;
+      if (!signedUrl) {
+        setPdfError("Original PDF is not available in storage for this candidate.");
+        return;
+      }
+      window.open(signedUrl, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      if (err.response?.status === 404) {
+        setPdfError("Original PDF file is unavailable for this record.");
+      } else {
+        setPdfError(
+          err.response?.data?.detail ||
+            err.response?.data?.error ||
+            "Unable to retrieve signed PDF link."
+        );
+      }
+    } finally {
+      setLoadingPdf(false);
     }
   };
 
@@ -521,6 +555,96 @@ export const CandidateDrawer = ({
                   )}
                 </div>
 
+                {/* GitHub Verified Panel */}
+                <div className="border border-subtle rounded-lg bg-root/40 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-primary">
+                      <Code2 className="w-3.5 h-3.5 text-accent" />
+                      <span>GitHub Verified</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!candidate?.id) return;
+                        setVerifyingGithub(true);
+                        setGithubError("");
+                        try {
+                          const res = await apiClient.get(`/api/candidates/${candidate.id}/github-verify`);
+                          setGithubData(res.data);
+                        } catch (err) {
+                          setGithubError(err.response?.data?.error || "GitHub verification failed.");
+                        } finally {
+                          setVerifyingGithub(false);
+                        }
+                      }}
+                      disabled={verifyingGithub}
+                      className="px-2.5 py-1 rounded bg-surface hover:bg-surface-hover border border-subtle text-[11px] font-medium text-primary transition disabled:opacity-50"
+                    >
+                      {verifyingGithub ? "Verifying…" : "Verify GitHub"}
+                    </button>
+                  </div>
+
+                  {githubError && (
+                    <p className="text-[11px] text-rose-400">{githubError}</p>
+                  )}
+
+                  {(githubData || candidate.github_data) && (
+                    (() => {
+                      const gh = githubData || candidate.github_data;
+                      if (!gh || gh.verified === false) {
+                        return (
+                          <p className="text-[11px] text-tertiary">
+                            No public GitHub profile found for this candidate.
+                          </p>
+                        );
+                      }
+                      return (
+                        <div className="space-y-2 text-xs pt-1 border-t border-subtle/60">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] text-primary">
+                              {gh.repo_count ?? 0} public repos
+                            </span>
+                            <div className="flex items-center gap-3 text-[11px] text-secondary">
+                              {gh.stars_total !== undefined && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Star className="w-3 h-3 text-amber-400" />
+                                  {gh.stars_total}
+                                </span>
+                              )}
+                              {gh.last_commit_date && (
+                                <span>Last commit: {gh.last_commit_date}</span>
+                              )}
+                            </div>
+                          </div>
+                          {gh.top_languages?.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {gh.top_languages.map((lang) => (
+                                <span
+                                  key={lang}
+                                  className="px-2 py-0.5 rounded-full bg-surface border border-subtle text-[10px] font-mono text-secondary"
+                                >
+                                  {lang}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {gh.profile_url && (
+                            <a
+                              href={gh.profile_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline"
+                            >
+                              View @{gh.username} on GitHub
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+
                 {/* Recruiter Notes */}
                 <div className="space-y-2 pt-2">
                   <div className="flex items-center justify-between">
@@ -544,18 +668,28 @@ export const CandidateDrawer = ({
               </div>
 
               {/* Drawer Footer */}
-              <div className="p-4 border-t border-subtle bg-elevated/40 flex items-center justify-between gap-2 flex-shrink-0 text-xs">
-                <span className="text-tertiary font-mono text-micro">Candidate ID: {candidate.id.slice(0, 8)}</span>
-                <a
-                  href={`${BACKEND_URL}/uploads/pdfs/${encodeURIComponent(candidate.filename)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 text-accent hover:underline focus-ring rounded"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>View Original PDF</span>
-                  <ExternalLink className="w-3 h-3 ml-0.5" />
-                </a>
+              <div className="p-4 border-t border-subtle bg-elevated/40 flex flex-col gap-2 flex-shrink-0 text-xs">
+                {pdfError && (
+                  <div
+                    role="alert"
+                    className="px-2.5 py-1.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px]"
+                  >
+                    {pdfError}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-tertiary font-mono text-micro">Candidate ID: {candidate.id.slice(0, 8)}</span>
+                  <button
+                    type="button"
+                    onClick={handleOpenPdf}
+                    disabled={loadingPdf}
+                    className="inline-flex items-center gap-1.5 text-accent hover:underline focus-ring rounded disabled:opacity-50"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>{loadingPdf ? "Opening PDF…" : "View Original PDF"}</span>
+                    <ExternalLink className="w-3 h-3 ml-0.5" />
+                  </button>
+                </div>
               </div>
             </>
           )}

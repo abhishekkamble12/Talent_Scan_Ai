@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import axios from "axios";
 import AIOpsDashboard from "./AIOpsDashboard";
 import WorkspaceSettings from "./components/WorkspaceSettings";
 import CommandPalette from "./components/CommandPalette";
@@ -7,29 +6,36 @@ import LandingView from "./components/LandingView";
 import CandidatesView from "./views/CandidatesView";
 import JobSetup from "./views/JobSetup";
 import { SharedScorecardView } from "./views/SharedScorecardView";
+import { PacketView } from "./pages/recruiter/PacketView";
+import { InterviewRoom } from "./pages/interview/InterviewRoom";
+import { Scorecard } from "./pages/interview/Scorecard";
 import { CandidateSelfCheckView } from "./views/CandidateSelfCheckView";
+import { LiveJobFeed } from "./pages/candidate/LiveJobFeed";
 import { Badge } from "./components/ui";
 import {
   Sparkles,
   Activity,
-  X,
   Sliders,
   AlertCircle,
   Menu,
-  ChevronRight,
   ChevronDown,
   Briefcase,
   Users,
   Settings,
   Plus,
-  RefreshCw,
   Trash2,
   Home,
   Sun,
   Moon,
+  LogOut,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  Globe,
 } from "lucide-react";
 
-import { BACKEND_URL } from "./api/client";
+import apiClient from "./api/client";
+import { useAuth } from "./hooks/useAuth";
 
 const NAV_ITEMS = [
   {
@@ -54,6 +60,11 @@ const NAV_ITEMS = [
         id: "self-check",
         label: "Candidate Self-Check",
         icon: Sparkles,
+      },
+      {
+        id: "job-feed",
+        label: "Live Job Feed",
+        icon: Globe,
       },
     ],
   },
@@ -80,23 +91,52 @@ const NAV_ITEMS = [
 ];
 
 const App = () => {
+  const {
+    session,
+    user,
+    loading: authLoading,
+    isSupabaseConfigured,
+    signInWithEmail,
+    signUpWithEmail,
+    signInWithGoogle,
+    signOut,
+  } = useAuth();
+
   const [status, setStatus] = useState({
     online: false,
     resumes_count: 0,
     api_key_configured: false,
     jobs_count: 0,
   });
-  const [checkingStatus, setCheckingStatus] = useState(false);
   const [loadingSample, setLoadingSample] = useState(false);
   const [activeTab, setActiveTab] = useState("home"); // "home" | "candidates" | "jobs" | "job-create" | "self-check" | "aiops" | "settings"
   const [shareToken, setShareToken] = useState(() => {
     return new URLSearchParams(window.location.search).get("share");
+  });
+  const [packetToken, setPacketToken] = useState(() => {
+    return new URLSearchParams(window.location.search).get("packet");
+  });
+  const [interviewSessionId, setInterviewSessionId] = useState(() => {
+    return new URLSearchParams(window.location.search).get("interviewSessionId");
+  });
+  const [interviewView, setInterviewView] = useState(() => {
+    return new URLSearchParams(window.location.search).get("view");
   });
   const [theme, setTheme] = useState(() => {
     return localStorage.getItem("talentscan_theme") || "dark";
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+
+  // Auth form state (used when Supabase Auth is configured and session is absent)
+  const [authMode, setAuthMode] = useState("signin"); // "signin" | "signup"
+  const [authFullName, setAuthFullName] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [authMessage, setAuthMessage] = useState("");
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -111,9 +151,16 @@ const App = () => {
   const [jobDropdownOpen, setJobDropdownOpen] = useState(false);
   const dropdownRef = useRef(null);
 
+  const canAccessProtectedApi = !isSupabaseConfigured || Boolean(session);
+
   const fetchJobs = useCallback(async () => {
+    if (!canAccessProtectedApi) {
+      setJobs([]);
+      setActiveJobId(null);
+      return;
+    }
     try {
-      const res = await axios.get(`${BACKEND_URL}/api/jobs`);
+      const res = await apiClient.get("/api/jobs");
       const fetchedJobs = res.data.jobs || [];
       setJobs(fetchedJobs);
 
@@ -127,33 +174,36 @@ const App = () => {
     } catch (err) {
       console.warn("Failed fetching jobs list:", err);
     }
-  }, []);
+  }, [canAccessProtectedApi]);
 
   const fetchStatus = useCallback(async () => {
-    setCheckingStatus(true);
     try {
-      const res = await axios.get(`${BACKEND_URL}/api/status`, { timeout: 3000 });
+      const res = await apiClient.get("/api/status", { timeout: 3000 });
       setStatus({
         online: true,
         resumes_count: res.data.resumes_count || 0,
         api_key_configured: res.data.api_key_configured || false,
         jobs_count: res.data.jobs_count || 0,
       });
-      await fetchJobs();
+      if (canAccessProtectedApi) {
+        await fetchJobs();
+      } else {
+        setJobs([]);
+        setActiveJobId(null);
+      }
     } catch {
       setStatus((prev) => ({
         ...prev,
         online: false,
       }));
-    } finally {
-      setCheckingStatus(false);
     }
-  }, [fetchJobs]);
+  }, [canAccessProtectedApi, fetchJobs]);
 
   const handleLoadSampleDemo = async () => {
+    if (!canAccessProtectedApi) return;
     setLoadingSample(true);
     try {
-      const res = await axios.post(`${BACKEND_URL}/api/load-sample`);
+      const res = await apiClient.post("/api/load-sample");
       if (res.data.job) {
         setActiveJobId(res.data.job.id);
       }
@@ -172,18 +222,65 @@ const App = () => {
       return;
     }
     try {
-      await axios.delete(`${BACKEND_URL}/api/jobs/${jobId}`);
+      await apiClient.delete(`/api/jobs/${jobId}`);
       await fetchJobs();
     } catch (err) {
       console.error("Delete job error:", err);
     }
   };
 
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    setAuthError("");
+    setAuthMessage("");
+    setAuthSubmitting(true);
+    try {
+      if (authMode === "signin") {
+        const { error } = await signInWithEmail(authEmail.trim(), authPassword);
+        if (error) {
+          setAuthError(error.message || "Invalid email or password.");
+        }
+      } else {
+        const { data, error } = await signUpWithEmail(authEmail.trim(), authPassword, authFullName);
+        if (error) {
+          setAuthError(error.message || "Unable to create account.");
+        } else if (!data?.session) {
+          setAuthMessage("Account created. Check your inbox to confirm your email before signing in.");
+        }
+      }
+    } catch (err) {
+      setAuthError(err.message || "Authentication failed.");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthError("");
+    setAuthMessage("");
+    try {
+      const { error } = await signInWithGoogle();
+      if (error) {
+        setAuthError(error.message || "Google sign-in failed.");
+      }
+    } catch (err) {
+      setAuthError(err.message || "Google sign-in failed.");
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut();
+    setJobs([]);
+    setActiveJobId(null);
+    setActiveTab("home");
+  };
+
   useEffect(() => {
+    if (shareToken || packetToken) return undefined;
     fetchStatus();
     const interval = setInterval(fetchStatus, 20000);
     return () => clearInterval(interval);
-  }, [fetchStatus]);
+  }, [fetchStatus, shareToken, packetToken]);
 
   // Keyboard shortcut listener
   useEffect(() => {
@@ -212,7 +309,6 @@ const App = () => {
   }, []);
 
   const activeJob = jobs.find((j) => j.id === activeJobId) || jobs[0] || null;
-  const activeNav = NAV_ITEMS.flatMap((g) => g.items).find((i) => i.id === activeTab);
 
   if (shareToken) {
     return (
@@ -225,6 +321,247 @@ const App = () => {
           setShareToken(null);
         }}
       />
+    );
+  }
+
+  if (packetToken) {
+    return (
+      <PacketView
+        token={packetToken}
+        onBackToApp={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete("packet");
+          window.history.replaceState({}, "", url.pathname);
+          setPacketToken(null);
+        }}
+      />
+    );
+  }
+
+  if (interviewSessionId) {
+    const clearInterviewParams = () => {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("interviewSessionId");
+      url.searchParams.delete("view");
+      window.history.replaceState({}, "", url.pathname);
+      setInterviewSessionId(null);
+      setInterviewView(null);
+    };
+
+    if (interviewView === "scorecard") {
+      return (
+        <Scorecard
+          sessionId={interviewSessionId}
+          onBackToApp={clearInterviewParams}
+        />
+      );
+    }
+
+    return (
+      <InterviewRoom
+        sessionId={interviewSessionId}
+        onNavigateToScorecard={(sid) => {
+          const url = new URL(window.location.href);
+          url.searchParams.set("interviewSessionId", sid);
+          url.searchParams.set("view", "scorecard");
+          window.history.replaceState({}, "", url.toString());
+          setInterviewView("scorecard");
+        }}
+        onBackToApp={clearInterviewParams}
+      />
+    );
+  }
+
+  if (isSupabaseConfigured && authLoading) {
+    return (
+      <div className="min-h-screen bg-root text-primary flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+          <p className="text-xs font-mono text-secondary">Verifying workspace session…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured && !session) {
+    return (
+      <div className="min-h-screen bg-root text-primary hero-atmosphere flex flex-col justify-center items-center p-4 sm:p-6 relative">
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+          className="absolute top-4 right-4 p-2 rounded-md bg-surface hover:bg-elevated border border-subtle text-secondary hover:text-primary transition focus-ring"
+        >
+          {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
+
+        <div className="w-full max-w-md rounded-xl bg-surface border border-subtle shadow-2xl overflow-hidden">
+          <div className="p-6 border-b border-subtle bg-elevated/40 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-md bg-accent-tint border border-accent-border flex items-center justify-center text-accent">
+                <Sliders className="w-4 h-4" />
+              </div>
+              <div>
+                <h1 className="text-base font-semibold tracking-tight text-primary">TalentScan AI</h1>
+                <p className="text-[11px] font-mono text-tertiary">Auditable Candidate Workspace</p>
+              </div>
+            </div>
+            <Badge variant="accent">Auth</Badge>
+          </div>
+
+          <div className="p-6 space-y-5">
+            <div className="grid grid-cols-2 p-1 rounded-md bg-root border border-subtle">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("signin");
+                  setAuthError("");
+                  setAuthMessage("");
+                }}
+                className={`py-1.5 rounded text-xs font-semibold transition focus-ring ${
+                  authMode === "signin"
+                    ? "bg-elevated text-primary shadow-xs"
+                    : "text-secondary hover:text-primary"
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("signup");
+                  setAuthError("");
+                  setAuthMessage("");
+                }}
+                className={`py-1.5 rounded text-xs font-semibold transition focus-ring ${
+                  authMode === "signup"
+                    ? "bg-elevated text-primary shadow-xs"
+                    : "text-secondary hover:text-primary"
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+
+            {authError && (
+              <div
+                role="alert"
+                className="p-3 rounded-md bg-status-error-bg border border-status-error-border text-status-error text-xs flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            {authMessage && (
+              <div
+                role="status"
+                className="p-3 rounded-md bg-accent-tint border border-accent-border text-accent text-xs flex items-start gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                <span>{authMessage}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
+              {authMode === "signup" && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-fullname" className="block text-xs font-medium text-secondary">
+                    Full Name
+                  </label>
+                  <input
+                    id="auth-fullname"
+                    name="fullName"
+                    type="text"
+                    autoComplete="name"
+                    value={authFullName}
+                    onChange={(e) => setAuthFullName(e.target.value)}
+                    placeholder="Alex Morgan"
+                    className="w-full px-3 py-2 rounded-md bg-root border border-subtle text-sm text-primary placeholder:text-tertiary focus-visible:outline-none focus-visible:border-accent"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label htmlFor="auth-email" className="block text-xs font-medium text-secondary">
+                  Work Email
+                </label>
+                <input
+                  id="auth-email"
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  spellCheck={false}
+                  required
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="recruiter@company.com"
+                  className="w-full px-3 py-2 rounded-md bg-root border border-subtle text-sm text-primary placeholder:text-tertiary focus-visible:outline-none focus-visible:border-accent"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="auth-password" className="block text-xs font-medium text-secondary">
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    aria-pressed={showPassword}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-[11px] text-tertiary hover:text-primary transition focus-ring rounded"
+                  >
+                    {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{showPassword ? "Hide" : "Show"}</span>
+                  </button>
+                </div>
+                <input
+                  id="auth-password"
+                  name="password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={authMode === "signin" ? "current-password" : "new-password"}
+                  required
+                  minLength={6}
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3 py-2 rounded-md bg-root border border-subtle text-sm text-primary placeholder:text-tertiary focus-visible:outline-none focus-visible:border-accent"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={authSubmitting}
+                className="w-full py-2.5 px-4 rounded-md bg-accent hover:bg-accent-hover text-root text-xs font-semibold transition interactive-button focus-ring"
+              >
+                {authSubmitting
+                  ? authMode === "signin"
+                    ? "Signing In…"
+                    : "Creating Account…"
+                  : authMode === "signin"
+                  ? "Sign In"
+                  : "Create Account"}
+              </button>
+            </form>
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-subtle" />
+              <span className="flex-shrink mx-3 text-[11px] font-mono uppercase text-tertiary">or</span>
+              <div className="flex-grow border-t border-subtle" />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              className="w-full py-2 px-4 rounded-md bg-elevated hover:bg-overlay border border-subtle text-primary text-xs font-semibold transition interactive-button focus-ring"
+            >
+              Continue with Google
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -323,14 +660,30 @@ const App = () => {
         </button>
       </div>
 
-      {/* System Status Card */}
-      <div className="p-3 border-t border-subtle bg-root/40 flex-shrink-0 text-xs">
+      {/* System Status & Account Card */}
+      <div className="p-3 border-t border-subtle bg-root/40 flex-shrink-0 text-xs space-y-2">
         <div className="flex items-center justify-between text-secondary">
           <span>Backend API</span>
           <Badge variant={status.online ? "success" : "error"} dot>
             {status.online ? "Online" : "Offline"}
           </Badge>
         </div>
+        {isSupabaseConfigured && user && (
+          <div className="pt-2 border-t border-subtle flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono text-tertiary truncate" title={user.email}>
+              {user.email}
+            </span>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1 text-[11px] text-secondary hover:text-primary transition focus-ring rounded"
+              title="Sign Out"
+            >
+              <LogOut className="w-3 h-3" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -439,6 +792,24 @@ const App = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-shrink-0">
+            {isSupabaseConfigured && user && (
+              <div className="flex items-center gap-2">
+                <span
+                  className="hidden md:inline-block max-w-[180px] truncate text-micro font-mono text-secondary bg-elevated border border-subtle px-2 py-1 rounded"
+                  title={user.email}
+                >
+                  {user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-elevated hover:bg-overlay border border-subtle text-xs text-secondary hover:text-primary transition focus-ring"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Sign Out</span>
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={toggleTheme}
@@ -506,6 +877,10 @@ const App = () => {
               onBackToHome={() => setActiveTab("home")}
               initialJobId={activeJobId}
             />
+          )}
+
+          {activeTab === "job-feed" && (
+            <LiveJobFeed onBackToHome={() => setActiveTab("home")} />
           )}
 
           {activeTab === "jobs" && (
@@ -595,7 +970,7 @@ const App = () => {
         <footer className="border-t border-subtle bg-surface/50 py-3 px-4 sm:px-6 lg:px-8 text-micro text-tertiary mt-auto">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
             <span>TalentScan AI · Job-Centric RAG Candidate Workspace</span>
-            <span className="font-mono">SQLite Persistence · Gemini 3.8 Flash · ChromaDB</span>
+            <span className="font-mono">PostgreSQL + pgvector · Gemini Flash · Supabase</span>
           </div>
         </footer>
       </div>

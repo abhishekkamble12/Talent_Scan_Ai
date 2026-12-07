@@ -1,7 +1,6 @@
-import React, { useState, useRef } from "react";
-import axios from "axios";
-import { UploadCloud, FileCode, CheckCircle2, AlertCircle, X, RefreshCw, Sparkles } from "lucide-react";
-import { BACKEND_URL } from "../api/client";
+import { useState, useRef } from "react";
+import { UploadCloud, FileCode, AlertCircle, X, RefreshCw, Sparkles } from "lucide-react";
+import apiClient, { authFetch } from "../api/client";
 
 export const BulkUploadModal = ({
   jobId,
@@ -56,7 +55,7 @@ export const BulkUploadModal = ({
       selectedFiles.forEach((f) => formData.append("resumes", f));
       formData.append("source", source);
 
-      await axios.post(`${BACKEND_URL}/api/jobs/${jobId}/candidates`, formData, {
+      await apiClient.post(`/api/jobs/${jobId}/candidates`, formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
 
@@ -64,9 +63,16 @@ export const BulkUploadModal = ({
       setScreening(true);
       setScreenProgress({ percent: 10, message: "Starting AI screening pipeline…" });
 
-      // 2. Trigger automated screening stream POST /api/jobs/{id}/screen
-      const sseRes = await fetch(`${BACKEND_URL}/api/jobs/${jobId}/screen`, {
+      // 2. Trigger async Celery screening job, then subscribe to SSE stream
+      const triggerRes = await authFetch(`/api/jobs/${jobId}/screen`, {
         method: "POST",
+      });
+      if (!triggerRes.ok) {
+        throw new Error("Failed to dispatch screening job.");
+      }
+
+      const sseRes = await authFetch(`/api/jobs/${jobId}/screen/stream`, {
+        method: "GET",
       });
 
       if (!sseRes.ok || !sseRes.body) {
@@ -102,7 +108,7 @@ export const BulkUploadModal = ({
                   message: `Screened ${data.candidate_name || "candidate"}: ${data.fit_score}% (${data.current}/${data.total})`,
                 });
               }
-            } catch (pErr) {
+            } catch {
               // Ignore partial frames
             }
           }

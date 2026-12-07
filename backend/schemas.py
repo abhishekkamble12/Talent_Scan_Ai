@@ -5,7 +5,7 @@ Strict data contracts for Jobs, Requirement Chips, Candidate Scoring,
 Evidence Citations, and Comparison Matrix.
 """
 
-from typing import List, Optional, Any, Dict
+from typing import List, Literal, Optional, Any, Dict
 from pydantic import BaseModel, Field
 
 
@@ -13,12 +13,14 @@ class RequirementChip(BaseModel):
     id: Optional[str] = None
     text: str = Field(..., description="Requirement description, e.g. '5+ years Python backend'")
     category: str = Field("must_have", description="'must_have' or 'nice_to_have'")
+    weight: Optional[float] = None
     sort_order: int = 0
 
 
 class JobCreate(BaseModel):
     title: Optional[str] = Field(None, description="Optional job title (auto-extracted from JD if omitted)")
     description: str = Field(..., description="Full text of the job description")
+    workspace_type: str = Field("recruiter", description="'recruiter' or 'candidate'")
     requirements: Optional[List[RequirementChip]] = None
 
 
@@ -33,6 +35,9 @@ class RequirementsUpdate(BaseModel):
 
 class JobResponse(BaseModel):
     id: str
+    org_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    workspace_type: str = "recruiter"
     title: str
     description: str
     requirements: List[RequirementChip] = []
@@ -45,6 +50,7 @@ class RequirementScore(BaseModel):
     requirement_id: str
     requirement_text: str
     category: str  # "must_have" | "nice_to_have"
+    requirement_category: Optional[str] = None
     verdict: str  # "met" | "partial" | "missing"
     evidence_quote: Optional[str] = ""
     page_number: Optional[int] = 1
@@ -61,7 +67,10 @@ class RiskFlag(BaseModel):
 class CandidateListItem(BaseModel):
     id: str
     job_id: str
+    org_id: Optional[str] = None
+    owner_id: Optional[str] = None
     filename: str
+    file_url: Optional[str] = None
     name: str
     email: Optional[str] = ""
     skills: Optional[str] = ""
@@ -76,6 +85,9 @@ class CandidateListItem(BaseModel):
     must_haves_total: int = 0
     nice_to_haves_met: int = 0
     nice_to_haves_total: int = 0
+    source: Optional[str] = "direct_upload"
+    share_token: Optional[str] = None
+    share_enabled: Optional[bool] = False
     score_breakdown: Optional[List[Dict[str, Any]]] = []
     risk_flags: Optional[List[RiskFlag]] = []
     created_at: str
@@ -85,7 +97,13 @@ class CandidateListItem(BaseModel):
 class CandidateDetail(BaseModel):
     id: str
     job_id: str
+    org_id: Optional[str] = None
+    owner_id: Optional[str] = None
     filename: str
+    file_url: Optional[str] = None
+    parsed_text: Optional[str] = None
+    github_url: Optional[str] = None
+    is_master_profile: bool = False
     name: str
     email: Optional[str] = ""
     phone: Optional[str] = ""
@@ -101,6 +119,9 @@ class CandidateDetail(BaseModel):
     must_haves_total: int = 0
     nice_to_haves_met: int = 0
     nice_to_haves_total: int = 0
+    source: Optional[str] = "direct_upload"
+    share_token: Optional[str] = None
+    share_enabled: Optional[bool] = False
     requirements: List[RequirementScore] = []
     interview_questions: List[str] = []
     risk_flags: List[RiskFlag] = []
@@ -109,9 +130,48 @@ class CandidateDetail(BaseModel):
 
 
 class CandidateStatusUpdate(BaseModel):
-    status: Optional[str] = None  # "new" | "shortlisted" | "maybe" | "rejected"
+    status: Optional[Literal["new", "shortlisted", "maybe", "rejected"]] = None
     notes: Optional[str] = None
 
 
 class CompareRequest(BaseModel):
     candidate_ids: List[str]
+
+
+class AuthMeResponse(BaseModel):
+    user_id: str
+    db_user_id: Optional[str] = None
+    org_id: Optional[str] = None
+    email: str = ""
+    full_name: str = ""
+    role: str = "member"
+    plan_tier: str = "free"
+
+
+class PacketCreate(BaseModel):
+    job_id: str
+    candidate_ids: List[str]
+    expires_in_days: int = 14
+
+
+class BulletRewriteRequest(BaseModel):
+    criterion_text: str
+
+
+class BulletRewriteResponse(BaseModel):
+    evaluation_id: str
+    rewrites: List[dict]
+
+
+class JobAlertCreate(BaseModel):
+    resume_id: str
+    keywords: List[str] = Field(default_factory=list)
+    locations: List[str] = Field(default_factory=list)
+    min_score_threshold: int = 68
+    is_active: bool = True
+
+
+class JobFeedIngestRequest(BaseModel):
+    keywords: str = "software engineer"
+    location: str = "India"
+    num_pages: int = 1

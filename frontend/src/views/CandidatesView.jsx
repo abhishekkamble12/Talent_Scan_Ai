@@ -1,16 +1,10 @@
-import React, { useState, useEffect, useCallback } from "react";
-import axios from "axios";
+import { useState, useEffect, useCallback } from "react";
 import {
   Users,
   Sparkles,
   Upload,
-  Layers,
-  List,
-  LayoutGrid,
   FileText,
-  Sliders,
   AlertCircle,
-  RefreshCw,
   Plus,
   CheckCircle2,
   Check,
@@ -25,7 +19,7 @@ import { BulkUploadModal } from "../components/BulkUploadModal";
 import { AskAIView } from "./AskAIView";
 import { JobAnalyticsView } from "./JobAnalyticsView";
 import { EmptyState, Badge } from "../components/ui";
-import { BACKEND_URL } from "../api/client";
+import apiClient, { authFetch } from "../api/client";
 
 export const CandidatesView = ({
   job,
@@ -66,7 +60,7 @@ export const CandidatesView = ({
     setLoading(true);
     setError("");
     try {
-      const res = await axios.get(`${BACKEND_URL}/api/jobs/${job.id}/candidates?sort=${sortMode}`);
+      const res = await apiClient.get(`/api/jobs/${job.id}/candidates?sort=${sortMode}`);
       setCandidates(res.data.candidates || []);
       setModelTrained(Boolean(res.data.model_trained));
       setFeedbackSignal(res.data.feedback_signal || "");
@@ -86,7 +80,7 @@ export const CandidatesView = ({
     if (!job?.id) return;
     setIsScreening(true);
     try {
-      const sseRes = await fetch(`${BACKEND_URL}/api/jobs/${job.id}/screen`, {
+      const sseRes = await authFetch(`/api/jobs/${job.id}/screen`, {
         method: "POST",
       });
       if (sseRes.body) {
@@ -115,9 +109,9 @@ export const CandidatesView = ({
     );
   };
 
-  const handleStatusChangeFromBoard = async (candidateId, newStatus) => {
+  const handleStatusChangeFromBoard = useCallback(async (candidateId, newStatus) => {
     try {
-      await axios.patch(`${BACKEND_URL}/api/candidates/${candidateId}`, { status: newStatus });
+      await apiClient.patch(`/api/candidates/${candidateId}`, { status: newStatus });
       setCandidates((prev) =>
         prev.map((c) => (c.id === candidateId ? { ...c, status: newStatus } : c))
       );
@@ -125,12 +119,32 @@ export const CandidatesView = ({
     } catch (err) {
       console.error("Status update error:", err);
     }
-  };
+  }, [showToast]);
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     if (!job?.id) return;
-    window.open(`${BACKEND_URL}/api/jobs/${job.id}/export`, "_blank");
-    showToast("Downloading CSV report…");
+    try {
+      showToast("Downloading CSV report…");
+      const res = await apiClient.get(`/api/jobs/${job.id}/export`, {
+        responseType: "blob",
+      });
+      const blob = new Blob([res.data], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const safeTitle = (job.title || "candidates")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      a.download = `${safeTitle || "candidates"}-report.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error("CSV export error:", err);
+      setError(err.response?.data?.detail || err.response?.data?.error || "Failed exporting CSV report.");
+    }
   };
 
   // Filter candidates locally for responsive filtering
@@ -167,7 +181,7 @@ export const CandidatesView = ({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeSubTab, filteredCandidates, selectedCandidateId, drawerOpen]);
+  }, [activeSubTab, filteredCandidates, selectedCandidateId, drawerOpen, handleStatusChangeFromBoard]);
 
   if (!job) {
     return (
@@ -367,7 +381,12 @@ export const CandidatesView = ({
             </div>
           )}
 
-          {candidates.length === 0 ? (
+          {loading && candidates.length === 0 ? (
+            <div className="p-10 rounded-lg border border-subtle bg-surface flex flex-col items-center justify-center gap-3">
+              <div className="w-6 h-6 border-2 border-accent border-t-transparent rounded-full animate-spin" />
+              <p className="text-xs text-secondary">Loading candidates…</p>
+            </div>
+          ) : candidates.length === 0 ? (
             <EmptyState
               icon={Users}
               title="No Candidates in this Job Workspace"

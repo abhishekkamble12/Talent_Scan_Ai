@@ -38,7 +38,7 @@ err() { echo -e "\033[1;31m[error]\033[0m $*" >&2; exit 1; }
 
 require_env() {
   for var in "$@"; do
-    [[ -z "${!var:-}" ]] && err "Required env var $var is not set."
+    [[ -z "${!var:-}" ]] && err "Required env var $var is not set." || true
   done
 }
 

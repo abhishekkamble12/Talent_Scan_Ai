@@ -1,0 +1,149 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  TalentScan AI — CloudFront CDN
+  CloudFront distribution serving the React frontend from S3,
+  with HTTPS, SPA routing (404 → index.html), and cache invalidation support.
+  Deploy this stack FOURTH (after 03-ecs).
+  NOTE: This stack must be deployed in us-east-1 because CloudFront
+  requires ACM certificates in us-east-1 regardless of your app region.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: talentscan
+
+  Environment:
+    Type: String
+    Default: production
+    AllowedValues: [production, staging]
+
+  DomainName:
+    Type: String
+    Description: Root domain (e.g. talentscan.ai) — must match the cert in 01-network.
+
+  # ACM cert for CloudFront MUST be in us-east-1.
+  # If your 01-network stack was deployed in another region, create a
+  # separate cert here and pass its ARN.
+  CloudFrontCertificateArn:
+    Type: String
+    Description: >
+      ARN of an ACM certificate in us-east-1 covering your domain.
+      If 01-network was also deployed in us-east-1, use that cert's ARN.
+      Otherwise create a new cert: aws acm request-certificate
+        --domain-name yourdomain.com
+        --subject-alternative-names "*.yourdomain.com"
+        --validation-method DNS
+        --region us-east-1
+
+Resources:
+
+  # ── Origin Access Control ───────────────────────────────────
+  # Restricts direct S3 access — only CloudFront can read the bucket.
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${ProjectName}-oac
+        Description: TalentScan S3 origin access control
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # ── CloudFront Distribution ────────────────────────────────
+  CFDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub ${ProjectName} frontend — ${Environment}
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_200   # US + Europe + Asia. Use PriceClass_All for global.
+
+        Aliases:
+          - !Ref DomainName
+
+        ViewerCertificate:
+          AcmCertificateArn: !Ref CloudFrontCertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+
+        Origins:
+          - Id: S3Origin
+            DomainName: !Sub
+              - "${BucketName}.s3.${AWS::Region}.amazonaws.com"
+              - BucketName: !ImportValue
+                  Fn::Sub: ${ProjectName}-FrontendBucketName
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+            OriginAccessControlId: !Ref OriginAccessControl
+
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          # Managed CachingOptimized policy (recommended for static assets)
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          # Managed CORS-S3Origin policy
+          OriginRequestPolicyId: 88a5eaf4-2fd4-4709-b370-b4c650ea3fcf
+          AllowedMethods:
+            - GET
+            - HEAD
+          CachedMethods:
+            - GET
+            - HEAD
+
+        # ── SPA routing ────────────────────────────────────────
+        # Every 404/403 from S3 (deep link, page refresh) serves index.html
+        # so React Router handles the route client-side.
+        CustomErrorResponses:
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+
+  # ── S3 bucket policy update ─────────────────────────────────
+  # Restrict bucket access to CloudFront OAC only.
+  # This replaces the public-read policy set in 02-storage.
+  FrontendBucketOACPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !ImportValue
+        Fn::Sub: ${ProjectName}-FrontendBucketName
+      PolicyDocument:
+        Statement:
+          - Sid: AllowCloudFrontServicePrincipal
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub
+              - "arn:aws:s3:::${BucketName}/*"
+              - BucketName: !ImportValue
+                  Fn::Sub: ${ProjectName}-FrontendBucketName
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub
+                  - "arn:aws:cloudfront::${AWS::AccountId}:distribution/${DistId}"
+                  - DistId: !Ref CFDistribution
+
+Outputs:
+  CloudFrontDistributionId:
+    Description: Use this ID in GitHub Actions for cache invalidation on deploy.
+    Value: !Ref CFDistribution
+    Export:
+      Name: !Sub ${ProjectName}-CloudFrontDistributionId
+
+  CloudFrontDomainName:
+    Description: CloudFront-assigned domain (before custom DNS is wired).
+    Value: !GetAtt CFDistribution.DomainName
+    Export:
+      Name: !Sub ${ProjectName}-CloudFrontDomainName

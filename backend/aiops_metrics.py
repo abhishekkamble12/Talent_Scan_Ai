@@ -6,8 +6,8 @@ stats into a local SQLite database for monitoring and dashboarding.
 """
 
 import sqlite3
+import sys
 import time
-import os
 import json
 import logging
 from datetime import datetime, timezone
@@ -16,7 +16,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from typing import Optional, List, Dict, Any
 
-DB_PATH = Path(os.getenv("AIOPS_DB_PATH", str(Path(__file__).resolve().parent.parent / "aiops_metrics.db")))
+_project_root = str(Path(__file__).resolve().parent.parent)
+if _project_root not in sys.path:
+    sys.path.insert(0, _project_root)
+
+from backend.core.config import settings
+
+DB_PATH = Path(settings.aiops_db_path)
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 

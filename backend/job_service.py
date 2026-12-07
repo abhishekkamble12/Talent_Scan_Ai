@@ -5,15 +5,25 @@ Handles parsing Job Descriptions into structured requirements (Must-Haves and Ni
 using Gemini LLM with a reliable heuristic fallback.
 """
 
-import os
-import re
+import asyncio
 import json
-import uuid
 import logging
-from typing import List, Dict, Any, Tuple, Optional
+import re
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
 from langchain_google_genai import ChatGoogleGenerativeAI
-from database import db
-from utils import get_api_key
+
+from backend.core.config import settings
+from backend.services.db_service import db
+from backend.utils import get_api_key
+
+candidate_models = list(
+    dict.fromkeys(
+        ([settings.gemini_chat_model] if settings.gemini_chat_model else [])
+        + ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-1.5-flash-8b"]
+    )
+)
 
 EXTRACTION_PROMPT = """
 You are an expert HR Technical Recruiter and Job Analyst.
@@ -48,8 +58,7 @@ Respond ONLY with valid, raw JSON matching this exact structure:
 def fallback_extract_requirements(text: str) -> Tuple[str, List[Dict[str, Any]]]:
     """Robust heuristic extraction when LLM is unavailable or offline."""
     lines = [line.strip() for line in text.split("\n") if line.strip()]
-    
-    # 1. Infer Title from first 1-2 lines
+
     title = "Software Engineer"
     for line in lines[:3]:
         clean = re.sub(r"[#*]", "", line).strip()
@@ -57,7 +66,6 @@ def fallback_extract_requirements(text: str) -> Tuple[str, List[Dict[str, Any]]]
             title = clean
             break
 
-    # 2. Extract bullet points or sentences under requirements/qualifications
     requirements = []
     current_category = "must_have"
 
@@ -68,32 +76,23 @@ def fallback_extract_requirements(text: str) -> Tuple[str, List[Dict[str, Any]]]
         elif any(h in l_lower for h in ["qualifications", "responsibilities", "requirements", "must have", "what you need"]):
             current_category = "must_have"
 
-        # Check for bullet point
         bullet_match = re.match(r"^[-*•\d.]+\s*(.+)$", line)
         if bullet_match:
             item_text = bullet_match.group(1).strip()
             if len(item_text) > 10 and not item_text.endswith(":"):
-                requirements.append({
-                    "text": item_text,
-                    "category": current_category
-                })
+                requirements.append({"text": item_text, "category": current_category})
 
-    # If no bullets found, split into meaningful chunks
     if not requirements:
-        common_tech = ["Python", "JavaScript", "TypeScript", "React", "FastAPI", "Docker", "Kubernetes", "PostgreSQL", "AWS", "CI/CD", "Git"]
+        common_tech = [
+            "Python", "JavaScript", "TypeScript", "React", "FastAPI",
+            "Docker", "Kubernetes", "PostgreSQL", "AWS", "CI/CD", "Git",
+        ]
         found_tech = [t for t in common_tech if re.search(rf"\b{t}\b", text, re.IGNORECASE)]
         for t in found_tech[:6]:
-            requirements.append({
-                "text": f"Hands-on proficiency with {t}",
-                "category": "must_have"
-            })
+            requirements.append({"text": f"Hands-on proficiency with {t}", "category": "must_have"})
         for t in found_tech[6:]:
-            requirements.append({
-                "text": f"Experience or familiarity with {t}",
-                "category": "nice_to_have"
-            })
+            requirements.append({"text": f"Experience or familiarity with {t}", "category": "nice_to_have"})
 
-    # If still empty, supply sensible defaults
     if not requirements:
         requirements = [
             {"text": "Relevant software engineering experience", "category": "must_have"},
@@ -105,14 +104,13 @@ def fallback_extract_requirements(text: str) -> Tuple[str, List[Dict[str, Any]]]
     return title, requirements[:12]
 
 
-def extract_requirements_from_jd(description: str) -> Tuple[str, List[Dict[str, Any]]]:
+async def extract_requirements_from_jd(description: str) -> Tuple[str, List[Dict[str, Any]]]:
     """Uses Gemini LLM to extract title and requirements, falling back to heuristics."""
     api_key = get_api_key()
     if not api_key or "your_gemini_api_key_here" in api_key.lower():
         logging.info("[JobService] No API key; using heuristic extraction.")
         return fallback_extract_requirements(description)
 
-    candidate_models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
     prompt = EXTRACTION_PROMPT.format(job_description=description[:4000])
 
     for model_name in candidate_models:
@@ -125,17 +123,16 @@ def extract_requirements_from_jd(description: str) -> Tuple[str, List[Dict[str, 
                 max_retries=0,
                 timeout=15,
             )
-            res = llm.invoke(prompt)
+            res = await asyncio.to_thread(llm.invoke, prompt)
             content = res.content if hasattr(res, "content") else str(res)
-            
-            # Clean markdown codeblocks
+
             clean_json = re.sub(r"^```(?:json)?\s*", "", content.strip(), flags=re.MULTILINE)
             clean_json = re.sub(r"\s*```$", "", clean_json.strip(), flags=re.MULTILINE)
 
             data = json.loads(clean_json)
             title = data.get("title", "").strip() or "Software Engineer"
             reqs = data.get("requirements", [])
-            
+
             cleaned_reqs = []
             for r in reqs:
                 if isinstance(r, dict) and r.get("text"):
@@ -148,29 +145,42 @@ def extract_requirements_from_jd(description: str) -> Tuple[str, List[Dict[str, 
         except Exception as e:
             logging.warning(f"[JobService] Model {model_name} extraction failed: {e}")
 
-    # Fallback if LLM parsing failed
     logging.info("[JobService] Falling back to heuristic extraction.")
     return fallback_extract_requirements(description)
 
 
-def create_job_with_requirements(description: str, title: Optional[str] = None) -> Dict[str, Any]:
-    """High-level function: extracts requirements, creates job and requirements in DB."""
-    extracted_title, requirements = extract_requirements_from_jd(description)
+async def create_job_with_requirements(
+    description: str,
+    title: Optional[str] = None,
+    org_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
+    workspace_type: str = "recruiter",
+) -> Dict[str, Any]:
+    """Extracts requirements, creates job and requirements in PostgreSQL."""
+    extracted_title, requirements = await extract_requirements_from_jd(description)
     final_title = title.strip() if (title and title.strip()) else extracted_title
 
     job_id = str(uuid.uuid4())
-    job = db.create_job(job_id=job_id, title=final_title, description=description)
+    job = await db.create_job(
+        job_id=job_id,
+        title=final_title,
+        description=description,
+        org_id=org_id,
+        owner_id=owner_id,
+        workspace_type=workspace_type,
+    )
 
-    # Format requirements with UUIDs and sort order
     formatted_reqs = []
     for idx, r in enumerate(requirements):
-        formatted_reqs.append({
-            "id": str(uuid.uuid4()),
-            "text": r["text"],
-            "category": r.get("category", "must_have"),
-            "sort_order": idx
-        })
+        formatted_reqs.append(
+            {
+                "id": str(uuid.uuid4()),
+                "text": r["text"],
+                "category": r.get("category", "must_have"),
+                "sort_order": idx,
+            }
+        )
 
-    saved_reqs = db.set_requirements(job_id, formatted_reqs)
+    saved_reqs = await db.set_requirements(job_id, formatted_reqs, org_id=org_id)
     job["requirements"] = saved_reqs
     return job

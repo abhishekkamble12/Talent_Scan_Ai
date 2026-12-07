@@ -1,82 +1,35 @@
-import os
+"""
+Async RAG Retrieval, Prompt Assembly & Streaming Utilities
+==========================================================
+Queries tenant-isolated pgvector resume chunks, enriches context with real
+candidate names from PostgreSQL, and runs non-blocking Gemini inference.
+"""
+
+import asyncio
+import json
 import logging
+import threading
 import time
 import uuid
-import threading
-from typing import List, Tuple, Union, Optional
-from pathlib import Path
 from datetime import datetime, timezone
-from dotenv import load_dotenv
+from pathlib import Path
+from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
-from langchain_chroma import Chroma
 try:
     from langchain_core.prompts import ChatPromptTemplate
-except ImportError:
+except ImportError:  # pragma: no cover
     from langchain.prompts import ChatPromptTemplate
-from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_google_genai import ChatGoogleGenerativeAI
 
-from aiops_metrics import metrics_store, QueryMetrics
-from aiops_evaluator import evaluate_async
-
-# Load .env from project root or current working dir
-env_path = Path(__file__).resolve().parent.parent / ".env"
-load_dotenv(dotenv_path=env_path)
-load_dotenv()
-
-# Singleton Chroma and Embeddings cache
-_CHROMA_LOCK = threading.Lock()
-_CACHED_CHROMA: Optional[Chroma] = None
-_CACHED_EMBEDDINGS: Optional[GoogleGenerativeAIEmbeddings] = None
-_CACHED_DB_PATH: Optional[str] = None
-_CACHED_API_KEY: Optional[str] = None
-
-
-def invalidate_chroma_cache():
-    """Invalidates the cached Chroma and Embeddings singletons (called on upload/reset)."""
-    global _CACHED_CHROMA, _CACHED_EMBEDDINGS, _CACHED_DB_PATH, _CACHED_API_KEY
-    with _CHROMA_LOCK:
-        _CACHED_CHROMA = None
-        _CACHED_EMBEDDINGS = None
-        _CACHED_DB_PATH = None
-        _CACHED_API_KEY = None
-    logging.info("[AIOps] Invalidate ChromaDB and Embeddings singleton cache.")
-
-
-def get_chroma_store(database_path: str = None, api_key: str = None) -> Chroma:
-    """Returns a thread-safe singleton Chroma instance, reusing connections across queries."""
-    global _CACHED_CHROMA, _CACHED_EMBEDDINGS, _CACHED_DB_PATH, _CACHED_API_KEY
-    if not database_path:
-        database_path = str(Path(__file__).resolve().parent.parent / "chroma")
-    if not api_key:
-        api_key = get_api_key()
-
-    with _CHROMA_LOCK:
-        if (
-            _CACHED_CHROMA is not None
-            and _CACHED_DB_PATH == database_path
-            and _CACHED_API_KEY == api_key
-        ):
-            return _CACHED_CHROMA
-
-        embedding_model = os.getenv("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001")
-        embeddings = GoogleGenerativeAIEmbeddings(
-            model=embedding_model,
-            google_api_key=api_key,
-        )
-        db = Chroma(
-            persist_directory=database_path,
-            embedding_function=embeddings,
-        )
-        _CACHED_EMBEDDINGS = embeddings
-        _CACHED_CHROMA = db
-        _CACHED_DB_PATH = database_path
-        _CACHED_API_KEY = api_key
-        return db
+from backend.aiops_evaluator import evaluate_async
+from backend.aiops_metrics import QueryMetrics, metrics_store
+from backend.core.config import settings
+from backend.services import vector_service
+from backend.services.db_service import db
 
 
 def get_api_key() -> str:
-    key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
-    return key.strip() if key else ""
+    return settings.effective_api_key
 
 
 def estimate_tokens(text: str) -> int:
@@ -111,26 +64,44 @@ Your task is to analyze candidate resumes in relation to the Job Description, an
 """
 
 
-def prepare_rag_context(
+def _chat_model_candidates() -> List[str]:
+    return list(
+        dict.fromkeys(
+            ([settings.gemini_chat_model] if settings.gemini_chat_model else [])
+            + [
+                "gemini-1.5-flash",
+                "gemini-2.0-flash",
+                "gemini-1.5-flash-8b",
+                "gemini-flash-latest",
+            ]
+        )
+    )
+
+
+async def prepare_rag_context(
     job_description: str,
     question: str,
-    database_path: str = None,
-    candidate_filter: Optional[str] = None
+    org_id: str = "",
+    job_id: Optional[str] = None,
+    candidate_filter: Optional[str] = None,
+    database_path: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[str], QueryMetrics, float, str, Optional[str]]:
     """
-    Common RAG preparation: retrieval, candidate filtering, context diversity filtering, and prompt creation.
+    Async RAG preparation: tenant-scoped pgvector retrieval, candidate filtering,
+    per-source diversity capping, candidate name enrichment, and prompt assembly.
     Returns: (context_text, prompt, metrics, e2e_start, api_key, error_message)
     """
     query_id = str(uuid.uuid4())[:8]
     metrics = QueryMetrics(
         query_id=query_id,
         timestamp=datetime.now(timezone.utc).isoformat(),
-        question=question[:300],
+        question=(question or "")[:300],
     )
     e2e_start = time.perf_counter()
 
-    api_key = get_api_key()
-    if not api_key or "your_gemini_api_key_here" in api_key.lower():
+    raw_api_key = get_api_key()
+    has_real_key = bool(raw_api_key and "your_gemini_api_key_here" not in raw_api_key.lower())
+    if not has_real_key and not settings.use_local_doubles:
         metrics.status = "error"
         metrics.error_message = "Gemini API key missing"
         metrics.total_e2e_latency_ms = round((time.perf_counter() - e2e_start) * 1000, 2)
@@ -142,34 +113,17 @@ def prepare_rag_context(
             e2e_start,
             "",
             "⚠️ **Gemini API Key Missing:** Please set your `GOOGLE_API_KEY` in the `.env` file at the root of the project to enable AI responses.\n\n"
-            "You can obtain a free API key at [Google AI Studio](https://aistudio.google.com/)."
+            "You can obtain a free API key at [Google AI Studio](https://aistudio.google.com/).",
         )
 
-    if not database_path:
-        database_path = str(Path(__file__).resolve().parent.parent / "chroma")
-
-    if not os.path.exists(database_path):
-        metrics.status = "error"
-        metrics.error_message = "Vector database directory not found"
-        metrics.total_e2e_latency_ms = round((time.perf_counter() - e2e_start) * 1000, 2)
-        metrics_store.log_query(metrics)
-        return (
-            None,
-            None,
-            metrics,
-            e2e_start,
-            api_key,
-            "⚠️ **No resumes indexed yet.** Please upload candidate resumes and a job description first."
-        )
+    effective_key = raw_api_key if has_real_key else "local-double-key"
 
     try:
-        # ── 1. Embedding Model Setup (Cached Singleton) ──
+        # ── 1. Tenant Chunk Count Check ──
         embed_start = time.perf_counter()
-        db = get_chroma_store(database_path=database_path, api_key=api_key)
+        total_docs = await vector_service.count_chunks(org_id)
         metrics.embedding_latency_ms = round((time.perf_counter() - embed_start) * 1000, 2)
 
-        all_ids = db.get(include=[])
-        total_docs = len(all_ids.get("ids", []))
         if total_docs == 0:
             metrics.status = "error"
             metrics.error_message = "Vector database contains zero indexed chunks"
@@ -180,18 +134,22 @@ def prepare_rag_context(
                 None,
                 metrics,
                 e2e_start,
-                api_key,
-                "⚠️ **Resume database is empty.** Please upload candidate resumes in PDF format before querying."
+                effective_key,
+                "⚠️ **Resume database is empty.** Please upload candidate resumes in PDF format before querying.",
             )
 
-        # ── 2. Vector Retrieval (Diverse Multi-Candidate or Targeted Candidate) ──
+        # ── 2. Vector Retrieval (Tenant-Scoped pgvector) ──
         retrieval_start = time.perf_counter()
         filter_term = candidate_filter.strip() if candidate_filter else ""
-        search_query = f"{filter_term} {question} {job_description[:400]}".strip()
+        search_query = f"{filter_term} {question} {(job_description or '')[:400]}".strip()
         fetch_k = min(total_docs, 24)
         target_k = min(total_docs, 10)
 
-        raw_results = db.similarity_search_with_score(search_query, k=fetch_k)
+        raw_results = await vector_service.similarity_search(
+            search_query,
+            org_id=org_id,
+            limit=fetch_k,
+        )
         metrics.retrieval_latency_ms = round((time.perf_counter() - retrieval_start) * 1000, 2)
 
         if not raw_results:
@@ -204,63 +162,71 @@ def prepare_rag_context(
                 None,
                 metrics,
                 e2e_start,
-                api_key,
-                "No matching resume information could be retrieved for this query."
+                effective_key,
+                "No matching resume information could be retrieved for this query.",
             )
 
-        # Filter and prioritize chunks
+        # Filter and prioritize chunks per candidate source
         q_lower = question.lower()
         target_lower = filter_term.lower()
-        per_source_counts = {}
-        results = []
-        overflow = []
-        for doc, score in raw_results:
-            src_name = Path(doc.metadata.get("source", "unknown")).name
-            is_target = target_lower and (target_lower in src_name.lower())
+        per_source_counts: Dict[str, int] = {}
+        results: List[vector_service.ChunkResult] = []
+        overflow: List[vector_service.ChunkResult] = []
+
+        for chunk in raw_results:
+            src_name = Path(chunk.filename or "unknown").name
+            is_target = bool(target_lower and (target_lower in src_name.lower()))
             cap = 6 if is_target else (4 if src_name.lower() in q_lower else 2)
             count = per_source_counts.get(src_name, 0)
             if is_target:
-                results.insert(0, (doc, score))
+                results.insert(0, chunk)
                 per_source_counts[src_name] = count + 1
             elif count < cap:
-                results.append((doc, score))
+                results.append(chunk)
                 per_source_counts[src_name] = count + 1
             else:
-                overflow.append((doc, score))
+                overflow.append(chunk)
             if len(results) >= target_k:
                 break
 
         if len(results) < target_k and overflow:
             results.extend(overflow[: target_k - len(results)])
 
-        # Lookup candidate real names from SQLite database
-        filename_to_cand = {}
+        # Lookup candidate real names from PostgreSQL / db_service
+        filename_to_cand: Dict[str, Dict[str, object]] = {}
         try:
-            from database import db
-            with db._connect() as conn:
-                rows = conn.execute("SELECT filename, name, fit_score FROM candidates").fetchall()
-                for r in rows:
-                    if r["filename"] and r["name"]:
-                        filename_to_cand[r["filename"].lower()] = dict(r)
+            rows = await db.list_candidates_for_org(org_id, job_id=job_id)
+            for r in rows:
+                fname = r.get("filename")
+                cname = r.get("name") or r.get("candidate_name")
+                if fname and cname:
+                    filename_to_cand[fname.lower()] = {
+                        "filename": fname,
+                        "name": cname,
+                        "fit_score": r.get("fit_score", 0),
+                    }
         except Exception as db_err:
             logging.warning(f"Could not load candidate names for RAG context: {db_err}")
 
-        # Compute retrieval quality metrics
-        scores = [float(score) for _, score in results]
+        # Compute retrieval quality metrics & assemble context with page citations
+        scores = [max(0.0, 1.0 - float(r.distance)) for r in results]
         unique_files = set()
         context_blocks = []
-        for doc, _ in results:
-            src = doc.metadata.get("source", "")
-            src_name = Path(src).name if src else "unknown"
-            if src:
+        for r in results:
+            src_name = Path(r.filename or "unknown").name
+            if r.filename:
                 unique_files.add(src_name)
-            
+
             c_info = filename_to_cand.get(src_name.lower())
-            if c_info and c_info.get("name") and c_info["name"].lower() not in ("candidate", "candidat", "resume"):
-                cand_header = f"[Candidate Name: {c_info['name']} (File: {src_name})]"
+            if (
+                c_info
+                and c_info.get("name")
+                and str(c_info["name"]).lower() not in ("candidate", "candidat", "resume")
+            ):
+                cand_header = f"[Candidate Name: {c_info['name']} (File: {src_name}, Page {r.page_number})]"
             else:
-                cand_header = f"[Candidate File: {src_name}]"
-            context_blocks.append(f"{cand_header}\n{doc.page_content}")
+                cand_header = f"[Candidate File: {src_name}, Page {r.page_number}]"
+            context_blocks.append(f"{cand_header}\n{r.chunk_text}")
 
         metrics.chunks_retrieved = len(results)
         metrics.avg_similarity_score = round(sum(scores) / len(scores), 4)
@@ -278,13 +244,13 @@ def prepare_rag_context(
             final_question = f"[Focus Candidate: {filter_term}]\n{question}"
 
         prompt = prompt_template.format(
-            job_description=job_description if job_description.strip() else "General Technical Screening",
+            job_description=job_description if (job_description or "").strip() else "General Technical Screening",
             context=context_text,
             question=final_question,
         )
         metrics.estimated_input_tokens = estimate_tokens(prompt)
 
-        return context_text, prompt, metrics, e2e_start, api_key, None
+        return context_text, prompt, metrics, e2e_start, effective_key, None
 
     except Exception as e:
         metrics.status = "error"
@@ -292,35 +258,35 @@ def prepare_rag_context(
         metrics.total_e2e_latency_ms = round((time.perf_counter() - e2e_start) * 1000, 2)
         metrics_store.log_query(metrics)
         logging.error(f"Error in prepare_rag_context: {e}", exc_info=True)
-        return None, None, metrics, e2e_start, api_key, f"❌ **An error occurred while preparing context:** {str(e)}"
+        return None, None, metrics, e2e_start, effective_key, f"❌ **An error occurred while preparing context:** {str(e)}"
 
 
-def query_rag(job_description: str, question: str, database_path: str = None, candidate_filter: Optional[str] = None) -> str:
+async def query_rag(
+    job_description: str,
+    question: str,
+    org_id: str = "",
+    job_id: Optional[str] = None,
+    candidate_filter: Optional[str] = None,
+    database_path: Optional[str] = None,
+) -> str:
     """
-    Queries the RAG pipeline using ChromaDB context and Gemini Flash,
-    fully instrumented with AIOps metrics collection and async auto-eval.
+    Queries the RAG pipeline using pgvector context and Gemini Flash,
+    instrumented with AIOps metrics collection and async auto-eval.
     """
-    context_text, prompt, metrics, e2e_start, api_key, error_msg = prepare_rag_context(
+    context_text, prompt, metrics, e2e_start, api_key, error_msg = await prepare_rag_context(
         job_description=job_description,
         question=question,
-        database_path=database_path,
+        org_id=org_id,
+        job_id=job_id,
         candidate_filter=candidate_filter,
+        database_path=database_path,
     )
     if error_msg:
         return error_msg
 
     try:
-        # ── 4. LLM Generation ──
         llm_start = time.perf_counter()
-        env_chat_model = os.getenv("GEMINI_CHAT_MODEL", "").strip()
-        candidate_models = list(dict.fromkeys(
-            ([env_chat_model] if env_chat_model else []) + [
-                "gemini-3.5-flash-lite",
-                "gemini-3.8-flash",
-                "gemini-3.5-flash",
-                "gemini-flash-latest",
-            ]
-        ))
+        candidate_models = _chat_model_candidates()
         response = None
         last_error = None
         fallback_count = 0
@@ -335,7 +301,7 @@ def query_rag(job_description: str, question: str, database_path: str = None, ca
                     max_retries=2,
                     timeout=25,
                 )
-                response = model.invoke(prompt)
+                response = await asyncio.to_thread(model.invoke, prompt)
                 model_used = m_name
                 break
             except Exception as model_err:
@@ -343,7 +309,7 @@ def query_rag(job_description: str, question: str, database_path: str = None, ca
                 fallback_count += 1
                 logging.warning(f"[AIOps] Model {m_name} failed: {model_err}, trying fallback...")
                 if "503" in str(model_err) or "UNAVAILABLE" in str(model_err):
-                    time.sleep(1.0)
+                    await asyncio.sleep(1.0)
 
         metrics.llm_latency_ms = round((time.perf_counter() - llm_start) * 1000, 2)
         metrics.model_used = model_used
@@ -354,9 +320,8 @@ def query_rag(job_description: str, question: str, database_path: str = None, ca
             metrics.error_message = str(last_error)[:200]
             metrics.total_e2e_latency_ms = round((time.perf_counter() - e2e_start) * 1000, 2)
             metrics_store.log_query(metrics)
-            raise last_error
+            raise last_error  # type: ignore[misc]
 
-        # Format output text
         raw_content = response.content if hasattr(response, "content") else str(response)
         if isinstance(raw_content, list):
             parts = []
@@ -377,23 +342,24 @@ def query_rag(job_description: str, question: str, database_path: str = None, ca
         metrics.estimated_output_tokens = estimate_tokens(answer_text)
         metrics.total_e2e_latency_ms = round((time.perf_counter() - e2e_start) * 1000, 2)
         metrics.status = "success"
-
         metrics.estimated_cost_usd = round(
-            (metrics.estimated_input_tokens * 0.000000075) + 
-            (metrics.estimated_output_tokens * 0.0000003), 6
+            (metrics.estimated_input_tokens * 0.000000075)
+            + (metrics.estimated_output_tokens * 0.0000003),
+            6,
         )
 
         metrics_store.log_query(metrics)
 
-        # ── 5. Trigger Async Auto-Evaluation ──
-        evaluate_async(
-            query_id=metrics.query_id,
-            question=question,
-            context=context_text,
-            answer=answer_text,
-            api_key=api_key,
-            callback=lambda qid, scores: metrics_store.update_evaluation(qid, scores),
-        )
+        eval_key = get_api_key()
+        if eval_key and not settings.use_local_doubles:
+            evaluate_async(
+                query_id=metrics.query_id,
+                question=question,
+                context=context_text or "",
+                answer=answer_text,
+                api_key=eval_key,
+                callback=lambda qid, scores: metrics_store.update_evaluation(qid, scores),
+            )
 
         return answer_text
 
@@ -412,39 +378,41 @@ def query_rag(job_description: str, question: str, database_path: str = None, ca
         return f"❌ **An error occurred while analyzing resumes:** {err_str}"
 
 
-def stream_rag(job_description: str, question: str, database_path: str = None, candidate_filter: Optional[str] = None):
+async def stream_rag(
+    job_description: str,
+    question: str,
+    org_id: str = "",
+    job_id: Optional[str] = None,
+    candidate_filter: Optional[str] = None,
+    database_path: Optional[str] = None,
+) -> AsyncGenerator[str, None]:
     """
-    Generator that streams LLM tokens over Server-Sent Events (SSE).
+    Async generator that streams LLM tokens over Server-Sent Events (SSE)
+    without blocking the FastAPI event loop.
     Yields format: 'data: {...}\\n\\n'
     """
-    import json
-
-    context_text, prompt, metrics, e2e_start, api_key, error_msg = prepare_rag_context(
+    context_text, prompt, metrics, e2e_start, api_key, error_msg = await prepare_rag_context(
         job_description=job_description,
         question=question,
-        database_path=database_path,
+        org_id=org_id,
+        job_id=job_id,
         candidate_filter=candidate_filter,
+        database_path=database_path,
     )
     if error_msg:
         yield f"data: {json.dumps({'error': error_msg})}\n\n"
         return
 
     llm_start = time.perf_counter()
-    env_chat_model = os.getenv("GEMINI_CHAT_MODEL", "").strip()
-    candidate_models = list(dict.fromkeys(
-        ([env_chat_model] if env_chat_model else []) + [
-            "gemini-3.5-flash-lite",
-            "gemini-3.8-flash",
-            "gemini-3.5-flash",
-            "gemini-flash-latest",
-        ]
-    ))
+    candidate_models = _chat_model_candidates()
 
-    full_answer_parts = []
+    full_answer_parts: List[str] = []
     streaming_succeeded = False
     model_used = ""
     fallback_count = 0
-    last_error = None
+    last_error: Optional[Exception] = None
+
+    loop = asyncio.get_running_loop()
 
     for m_name in candidate_models:
         try:
@@ -455,13 +423,33 @@ def stream_rag(job_description: str, question: str, database_path: str = None, c
                 max_retries=2,
                 timeout=25,
             )
-            for chunk in model.stream(prompt):
-                raw_chunk = chunk.content if hasattr(chunk, "content") else str(chunk)
+
+            queue: asyncio.Queue = asyncio.Queue()
+
+            def _stream_worker(active_model=model) -> None:
+                try:
+                    for chunk in active_model.stream(prompt):
+                        loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
+                    loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+                except Exception as exc:
+                    loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+
+            worker = threading.Thread(target=_stream_worker, daemon=True)
+            worker.start()
+
+            while True:
+                kind, payload = await queue.get()
+                if kind == "done":
+                    break
+                if kind == "error":
+                    raise payload
+
+                raw_chunk = payload.content if hasattr(payload, "content") else str(payload)
                 if isinstance(raw_chunk, list):
-                    chunk_text = "".join([
+                    chunk_text = "".join(
                         item.get("text", "") if isinstance(item, dict) else str(item)
                         for item in raw_chunk
-                    ])
+                    )
                 else:
                     chunk_text = str(raw_chunk)
 
@@ -477,7 +465,7 @@ def stream_rag(job_description: str, question: str, database_path: str = None, c
             fallback_count += 1
             logging.warning(f"[AIOps] Stream fallback from {m_name}: {model_err}")
             if "503" in str(model_err) or "UNAVAILABLE" in str(model_err):
-                time.sleep(1.0)
+                await asyncio.sleep(1.0)
 
     metrics.llm_latency_ms = round((time.perf_counter() - llm_start) * 1000, 2)
     metrics.model_used = model_used
@@ -498,20 +486,22 @@ def stream_rag(job_description: str, question: str, database_path: str = None, c
     metrics.total_e2e_latency_ms = round((time.perf_counter() - e2e_start) * 1000, 2)
     metrics.status = "success"
     metrics.estimated_cost_usd = round(
-        (metrics.estimated_input_tokens * 0.000000075) + 
-        (metrics.estimated_output_tokens * 0.0000003), 6
+        (metrics.estimated_input_tokens * 0.000000075)
+        + (metrics.estimated_output_tokens * 0.0000003),
+        6,
     )
 
     metrics_store.log_query(metrics)
 
-    # Trigger Async Evaluation
-    evaluate_async(
-        query_id=metrics.query_id,
-        question=question,
-        context=context_text,
-        answer=full_answer,
-        api_key=api_key,
-        callback=lambda qid, scores: metrics_store.update_evaluation(qid, scores),
-    )
+    eval_key = get_api_key()
+    if eval_key and not settings.use_local_doubles:
+        evaluate_async(
+            query_id=metrics.query_id,
+            question=question,
+            context=context_text or "",
+            answer=full_answer,
+            api_key=eval_key,
+            callback=lambda qid, scores: metrics_store.update_evaluation(qid, scores),
+        )
 
     yield f"data: {json.dumps({'done': True, 'query_id': metrics.query_id, 'answer': full_answer})}\n\n"

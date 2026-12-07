@@ -1,60 +1,226 @@
-name: CI
+name: CI / CD
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+# Allow GitHub Actions OIDC token issuance (needed for AWS role assumption)
+permissions:
+  id-token: write
+  contents: read
 
 jobs:
-  backend-ci:
-    name: Backend Tests & Lint
+  # ─────────────────────────────────────────────────────────────
+  # 1. Backend tests
+  # ─────────────────────────────────────────────────────────────
+  backend-test:
+    name: Backend Tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: talentscan_test
+          POSTGRES_USER: postgres
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+          cache: pip
 
-      - name: Install backend dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-          pip install pytest httpx
+      - name: Install dependencies
+        run: pip install -r requirements.txt
 
-      - name: Run Pytest test suite
-        run: |
-          pytest tests/ -v
+      - name: Run tests
+        run: python -m pytest tests/ -v --tb=short
+        env:
+          APP_ENV: test
+          USE_LOCAL_DOUBLES: "true"
+          DATABASE_URL: postgresql+asyncpg://postgres:test@localhost:5432/talentscan_test
+          REDIS_URL: redis://localhost:6379/0
+          GOOGLE_API_KEY: ""
+          SUPABASE_URL: ""
+          SUPABASE_SERVICE_ROLE_KEY: ""
+          SUPABASE_JWT_SECRET: "test-secret-key-for-hs256-jwt-tests-32b"
 
-  frontend-ci:
-    name: Frontend Lint & Build
+  # ─────────────────────────────────────────────────────────────
+  # 2. Frontend lint + build
+  # ─────────────────────────────────────────────────────────────
+  frontend-build:
+    name: Frontend Build
     runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: frontend
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: "npm"
+          node-version: "20"
+          cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: cd frontend && npm ci
 
-      - name: Lint frontend
-        run: npm run lint
+      - name: Lint
+        run: cd frontend && npm run lint
 
-      - name: Build frontend production bundle
-        run: npm run build
+      - name: Build
+        run: cd frontend && npm run build
+        env:
+          VITE_API_URL: https://api.yourdomain.com
+          VITE_SUPABASE_URL: https://placeholder.supabase.co
+          VITE_SUPABASE_ANON_KEY: placeholder
+          VITE_LIVEKIT_URL: wss://placeholder.livekit.cloud
+
+  # ─────────────────────────────────────────────────────────────
+  # 3. Deploy — only on push to main, after both checks pass
+  # ─────────────────────────────────────────────────────────────
+  deploy:
+    name: Deploy to AWS
+    runs-on: ubuntu-latest
+    needs: [backend-test, frontend-build]
+    # Only deploy on direct push to main, not on PRs
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production   # optional: adds a manual approval gate in GitHub
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ── Assume AWS role via OIDC (no stored access keys) ──────
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: GitHubActions-${{ github.run_id }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # ── Log in to ECR ──────────────────────────────────────────
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ── Build + push backend image ─────────────────────────────
+      - name: Build and push backend image
+        id: backend-build
+        run: |
+          ECR_REGISTRY="${{ steps.ecr-login.outputs.registry }}"
+          IMAGE_URI="$ECR_REGISTRY/talentscan/backend"
+          SHA="${{ github.sha }}"
+
+          docker build \
+            --platform linux/amd64 \
+            --cache-from "$IMAGE_URI:latest" \
+            -t "$IMAGE_URI:$SHA" \
+            -t "$IMAGE_URI:latest" \
+            -f backend/Dockerfile \
+            .
+
+          docker push "$IMAGE_URI:$SHA"
+          docker push "$IMAGE_URI:latest"
+
+          echo "image_uri=$IMAGE_URI:$SHA" >> "$GITHUB_OUTPUT"
+
+      # ── Update ECS task definitions via CloudFormation ─────────
+      # This registers new task defs with the new image SHA so the
+      # deploy is fully auditable — every rollback is a CFN stack update.
+      - name: Update ECS stack with new image
+        run: |
+          aws cloudformation deploy \
+            --template-file infrastructure/cloudformation/03-ecs.yml \
+            --stack-name talentscan-ecs \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --region "${{ secrets.AWS_REGION }}" \
+            --parameter-overrides \
+                ProjectName=talentscan \
+                Environment=production \
+                BackendImageUri="${{ steps.backend-build.outputs.image_uri }}" \
+                BackendDesiredCount=2 \
+                WorkerDesiredCount=1 \
+            --no-fail-on-empty-changeset
+
+      # ── Force rolling restart so old tasks drain immediately ───
+      - name: Force redeploy all ECS services
+        run: |
+          CLUSTER="talentscan-production"
+          REGION="${{ secrets.AWS_REGION }}"
+          for svc in backend worker-screening worker-ingestor beat worker-livekit-agent; do
+            aws ecs update-service \
+              --cluster "$CLUSTER" \
+              --service "$svc" \
+              --force-new-deployment \
+              --region "$REGION" \
+              --no-cli-pager
+            echo "  → $svc: rolling restart triggered"
+          done
+
+      # ── Build frontend static assets and sync to S3 ────────────
+      - name: Build and deploy frontend
+        run: |
+          cd frontend
+          npm ci --silent
+
+          VITE_API_URL="https://api.${{ secrets.DOMAIN_NAME }}" \
+          VITE_SUPABASE_URL="${{ secrets.VITE_SUPABASE_URL }}" \
+          VITE_SUPABASE_ANON_KEY="${{ secrets.VITE_SUPABASE_ANON_KEY }}" \
+          VITE_LIVEKIT_URL="${{ secrets.VITE_LIVEKIT_URL }}" \
+            npm run build
+
+          cd ..
+
+          # Sync assets with long-term cache headers
+          aws s3 sync frontend/dist/ "s3://${{ secrets.FRONTEND_BUCKET_NAME }}" \
+            --delete \
+            --cache-control "public,max-age=31536000,immutable" \
+            --exclude "index.html"
+
+          # index.html must never be cached
+          aws s3 cp frontend/dist/index.html \
+            "s3://${{ secrets.FRONTEND_BUCKET_NAME }}/index.html" \
+            --cache-control "no-cache,no-store,must-revalidate"
+
+      # ── Invalidate CloudFront so users get the new index.html ──
+      - name: Invalidate CloudFront cache
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ secrets.CF_DISTRIBUTION_ID }}" \
+            --paths "/*" \
+            --region us-east-1
+
+      # ── Wait for backend to pass health checks ─────────────────
+      - name: Verify backend health
+        run: |
+          echo "Waiting for backend health check..."
+          for i in {1..20}; do
+            STATUS=$(curl -sf "https://api.${{ secrets.DOMAIN_NAME }}/api/health" \
+              -o /dev/null -w "%{http_code}" || echo "000")
+            if [ "$STATUS" = "200" ]; then
+              echo "✓ Backend healthy after $i attempts"
+              exit 0
+            fi
+            echo "  attempt $i/20: got $STATUS, retrying in 15s..."
+            sleep 15
+          done
+          echo "✗ Backend did not become healthy within 5 minutes"
+          exit 1
